@@ -7,7 +7,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import joinedload
 from werkzeug.utils import secure_filename, safe_join
 
-from app.auth import ensure_aware_utc, login_required
+from app.auth import ensure_aware_utc, login_required, role_required
 from app.db import db
 from app.models import (
     APPOINTMENT_STATUS_SCHEDULED,
@@ -520,6 +520,7 @@ def search_documents():
 
 @api_bp.post("/pdf/render")
 @login_required
+@role_required(ROLE_DOCTOR)
 def render_pdf():
     payload = request.get_json(silent=True) or {}
     title = str(payload.get("title", "generated-document")).strip()[:120]
@@ -550,6 +551,7 @@ def render_pdf():
 
 @api_bp.get("/pdf/download/<public_id>")
 @login_required
+@role_required(ROLE_DOCTOR)
 def download_pdf(public_id):
     generated_pdf = db.session.scalar(
         select(GeneratedPdf).where(GeneratedPdf.public_id == public_id)

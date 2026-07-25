@@ -762,7 +762,7 @@ class ApiTestCase(unittest.TestCase):
         self.assertNotIn(CLASSIFICATION_ADMIN_ONLY, {document["classification"] for document in documents})
 
     def test_pdf_render_and_download(self):
-        self.login("alice", "PatientPass123!")
+        self.login("dr.kim", "DoctorPass123!")
 
         render_response = self.client.post(
             "/api/pdf/render",
@@ -910,11 +910,17 @@ class ApiTestCase(unittest.TestCase):
             self.assertIsNotNone(document)
 
     def test_pdf_pages_create_and_list_pdf(self):
-        self.login("alice", "PatientPass123!")
+        self.login("dr.kim", "DoctorPass123!")
+        with self.app.app_context():
+            patient = db.session.scalar(select(User).where(User.username == "alice"))
 
         create_response = self.client.post(
             "/pdfs/new",
-            data={"title": "화면 PDF", "body": "화면에서 생성한 PDF"},
+            data={
+                "title": "화면 PDF",
+                "patient_public_id": patient.public_id,
+                "clinical_note": "화면에서 생성한 PDF",
+            },
             follow_redirects=False,
         )
 
@@ -924,6 +930,49 @@ class ApiTestCase(unittest.TestCase):
         self.assertIn("진료 문서 작성".encode(), list_response.data)
         with self.app.app_context():
             self.assertEqual(db.session.query(GeneratedPdf).count(), 3)
+
+    def test_pdf_pages_are_doctor_only(self):
+        non_doctor_accounts = [
+            ("alice", "PatientPass123!"),
+            ("staff", "StaffPass123!"),
+            ("admin", "AdminPass123!"),
+        ]
+
+        for username, password in non_doctor_accounts:
+            with self.subTest(username=username):
+                self.login(username, password)
+
+                self.assertEqual(self.client.get("/pdfs").status_code, 403)
+                self.assertEqual(self.client.get("/pdfs/new").status_code, 403)
+                self.assertEqual(
+                    self.client.post(
+                        "/api/pdf/render",
+                        json={"title": "권한 없는 PDF", "body": "생성 시도"},
+                    ).status_code,
+                    403,
+                )
+
+                self.client.post("/logout", follow_redirects=False)
+
+    def test_pdf_menu_is_visible_only_to_doctors(self):
+        non_doctor_accounts = [
+            ("alice", "PatientPass123!"),
+            ("staff", "StaffPass123!"),
+            ("admin", "AdminPass123!"),
+        ]
+
+        for username, password in non_doctor_accounts:
+            with self.subTest(username=username):
+                self.login(username, password)
+                response = self.client.get("/profile")
+                self.assertNotIn("진료 문서 생성".encode(), response.data)
+                self.assertNotIn(">PDF<".encode(), response.data)
+                self.client.post("/logout", follow_redirects=False)
+
+        self.login("dr.kim", "DoctorPass123!")
+        doctor_response = self.client.get("/profile")
+        self.assertIn("진료 문서 생성".encode(), doctor_response.data)
+        self.assertNotIn(">PDF<".encode(), doctor_response.data)
 
     def test_pdf_page_clinical_document_form_creates_pdf_without_soar_response(self):
         self.login("dr.kim", "DoctorPass123!")

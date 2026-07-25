@@ -18,7 +18,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import joinedload
 from werkzeug.utils import safe_join, secure_filename
 
-from app.auth import login_required
+from app.auth import login_required, role_required
 from app.db import db
 from app.models import (
     APPOINTMENT_STATUS_SCHEDULED,
@@ -455,6 +455,7 @@ def upload_document():
 
 @user_pages_bp.get("/pdfs")
 @login_required
+@role_required(ROLE_DOCTOR)
 def pdfs():
     query = select(GeneratedPdf).options(joinedload(GeneratedPdf.generated_by_user))
     if g.current_user.role not in {ROLE_ADMIN, ROLE_STAFF}:
@@ -465,13 +466,12 @@ def pdfs():
 
 @user_pages_bp.route("/pdfs/new", methods=["GET", "POST"])
 @login_required
+@role_required(ROLE_DOCTOR)
 def new_pdf():
     if request.method == "POST":
         patient_public_id = request.form.get("patient_public_id", "").strip()
         selected_patient = None
-        if g.current_user.role == ROLE_PATIENT:
-            selected_patient = g.current_user
-        elif patient_public_id:
+        if patient_public_id:
             selected_patient = db.session.scalar(
                 select(User).where(
                     User.public_id == patient_public_id,
@@ -533,18 +533,17 @@ def new_pdf():
         flash("진료 문서가 생성되었습니다.", "success")
         return redirect(url_for("user_pages.pdfs"))
 
-    patients = []
-    if g.current_user.role in {ROLE_ADMIN, ROLE_STAFF, ROLE_DOCTOR}:
-        patients = db.session.scalars(
-            select(User)
-            .where(User.role == ROLE_PATIENT)
-            .order_by(User.full_name.asc())
-        ).all()
+    patients = db.session.scalars(
+        select(User)
+        .where(User.role == ROLE_PATIENT)
+        .order_by(User.full_name.asc())
+    ).all()
     return render_template("pdf_new.html", patients=patients)
 
 
 @user_pages_bp.get("/pdfs/<public_id>/download")
 @login_required
+@role_required(ROLE_DOCTOR)
 def download_pdf(public_id):
     generated_pdf = db.session.scalar(
         select(GeneratedPdf).where(GeneratedPdf.public_id == public_id)

@@ -55,7 +55,7 @@ class UserSession(db.Model):
 
     id = db.Column(db.Integer, primary_key=True)
     user_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False, index=True)
-    session_token_hash = db.Column(db.String(255), nullable=False, unique=True, index=True)
+    session_token = db.Column(db.String(255), nullable=False, unique=True, index=True)
     role_snapshot = db.Column(db.String(30), nullable=False)
     source_ip = db.Column(db.String(64), nullable=True, index=True)
     user_agent_hash = db.Column(db.String(255), nullable=True)

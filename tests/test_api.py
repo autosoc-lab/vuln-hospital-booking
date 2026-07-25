@@ -73,6 +73,24 @@ class ApiTestCase(unittest.TestCase):
         self.assertEqual(payload["profile"]["username"], "alice")
         self.assertEqual(payload["profile"]["role"], "PATIENT")
 
+    def test_plaintext_database_session_token_grants_account_access(self):
+        self.login("admin", "AdminPass123!")
+        with self.app.app_context():
+            session_record = db.session.scalar(
+                select(UserSession)
+                .join(User)
+                .where(User.username == "admin")
+                .order_by(UserSession.created_at.desc())
+            )
+            stolen_token = session_record.session_token
+
+        attacker_client = self.app.test_client()
+        attacker_client.set_cookie("hospital_session", stolen_token)
+
+        response = attacker_client.get("/admin")
+
+        self.assertEqual(response.status_code, 200)
+
     def test_app_requests_emit_structured_event_log(self):
         self.login("alice", "PatientPass123!")
 

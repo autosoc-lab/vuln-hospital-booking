@@ -3,13 +3,14 @@ from functools import wraps
 from hashlib import sha256
 import secrets
 
-from flask import abort, g, redirect, session, url_for
+from flask import abort, g, redirect, request, url_for
 from werkzeug.security import check_password_hash
 
 from app.db import db
 from app.models import ROLE_ADMIN, ROLE_STAFF, User, UserSession, utc_now
 
 SESSION_DAYS = 1
+SESSION_COOKIE_NAME = "hospital_session"
 
 
 def hash_value(value):
@@ -33,7 +34,7 @@ def create_user_session(user, request):
     token = secrets.token_urlsafe(32)
     user_session = UserSession(
         user=user,
-        session_token_hash=hash_value(token),
+        session_token=token,
         role_snapshot=user.role,
         source_ip=request.headers.get("X-Forwarded-For", request.remote_addr),
         user_agent_hash=hash_value(request.headers.get("User-Agent", "")),
@@ -42,43 +43,30 @@ def create_user_session(user, request):
     db.session.add(user_session)
     db.session.commit()
 
-    session.clear()
-    session["user_id"] = user.id
-    session["user_public_id"] = user.public_id
-    session["role"] = user.role
-    session["session_id"] = user_session.id
-    session["session_token"] = token
-
-    return user_session
+    return user_session, token
 
 
 def revoke_current_session():
     if g.current_session:
         g.current_session.revoked_at = utc_now()
         db.session.commit()
-    session.clear()
 
 
 def load_logged_in_user():
     g.current_user = None
     g.current_session = None
 
-    session_id = session.get("session_id")
-    session_token = session.get("session_token")
-    user_id = session.get("user_id")
-    if not session_id or not session_token or not user_id:
+    session_token = request.cookies.get(SESSION_COOKIE_NAME)
+    if not session_token:
         return
 
-    user_session = UserSession.query.filter_by(id=session_id, user_id=user_id).one_or_none()
+    user_session = UserSession.query.filter_by(session_token=session_token).one_or_none()
     if not user_session:
-        session.clear()
         return
 
     now = utc_now()
-    token_matches = user_session.session_token_hash == hash_value(session_token)
     expires_at = ensure_aware_utc(user_session.expires_at)
-    if user_session.revoked_at or expires_at <= now or not token_matches:
-        session.clear()
+    if user_session.revoked_at or expires_at <= now:
         return
 
     g.current_session = user_session

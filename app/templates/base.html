@@ -16,6 +16,7 @@
             <a href="{{ url_for('user_pages.doctors') }}">의료진</a>
             <a href="{{ url_for('user_pages.appointments') }}">예약</a>
             <a href="{{ url_for('user_pages.documents') }}">문서</a>
+            <a href="{{ url_for('user_pages.referral_link_preview') }}">진료의뢰서 링크</a>
             <a href="{{ url_for('user_pages.pdfs') }}">PDF</a>
             {% if g.current_user.role == "ADMIN" %}
               <a href="{{ url_for('admin_api.dashboard') }}">관리자</a>
@@ -26,6 +27,7 @@
             </form>
           {% else %}
             <a href="{{ url_for('auth.login_form') }}">로그인</a>
+            <a href="{{ url_for('auth.register_form') }}">회원가입</a>
           {% endif %}
         </div>
       </nav>

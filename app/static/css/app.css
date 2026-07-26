@@ -383,6 +383,35 @@ p {
   resize: vertical;
 }
 
+.form-options {
+  display: grid;
+  gap: 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 14px;
+}
+
+.form-options legend {
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 700;
+  padding: 0 4px;
+}
+
+.form-options label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-weight: 600;
+}
+
+.form-options input {
+  width: 18px;
+  min-height: 18px;
+  height: 18px;
+  padding: 0;
+}
+
 .form button {
   min-height: 44px;
   margin-top: 8px;
@@ -393,6 +422,29 @@ p {
   cursor: pointer;
   font-size: 15px;
   font-weight: 700;
+}
+
+.form-error {
+  border: 1px solid #fecaca;
+  border-radius: 6px;
+  background: #fef2f2;
+  color: #991b1b;
+  font-size: 14px;
+  margin: 0 0 16px;
+  padding: 10px 12px;
+}
+
+.auth-switch {
+  margin: 18px 0 0;
+  color: var(--muted);
+  font-size: 14px;
+  text-align: center;
+}
+
+.auth-switch a {
+  color: var(--accent);
+  font-weight: 700;
+  text-decoration: none;
 }
 
 .wide-form {

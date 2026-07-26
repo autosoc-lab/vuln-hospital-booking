@@ -1,16 +1,20 @@
 import os
+import tempfile
 from uuid import uuid4
 
-from flask import Blueprint, abort, current_app, g, jsonify, request, send_file
+import requests
+from flask import Blueprint, abort, g, jsonify, request
 from sqlalchemy import or_, select, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import joinedload
 from werkzeug.utils import secure_filename, safe_join
 
+from app import storage
 from app.auth import ensure_aware_utc, login_required
 from app.db import db
 from app.models import (
     APPOINTMENT_STATUS_SCHEDULED,
+    CLASSIFICATION_ADMIN_ONLY,
     CLASSIFICATION_INTERNAL,
     CLASSIFICATION_PUBLIC,
     Appointment,
@@ -26,8 +30,7 @@ from app.models import (
     User,
     utc_now,
 )
-from app.pdf import render_text_pdf
-from app.security_events import detect_bulk_document_download, record_security_event
+from app.pdf import PdfRenderError, render_text_pdf
 
 api_bp = Blueprint("api", __name__, url_prefix="/api")
 SEARCH_SQL_ERROR_MESSAGE = "검색어를 처리할 수 없습니다. 검색 조건을 다시 확인해 주세요."
@@ -149,12 +152,12 @@ def serialize_public_guide(row):
     }
 
 
-def storage_root():
-    return os.path.abspath(current_app.config["DOCUMENT_STORAGE_ROOT"])
-
-
 def can_view_document(document):
-    if g.current_user.role in {ROLE_STAFF, ROLE_ADMIN}:
+    if g.current_user.role == ROLE_ADMIN:
+        return True
+    if document.classification == CLASSIFICATION_ADMIN_ONLY:
+        return False
+    if g.current_user.role == ROLE_STAFF:
         return True
     if document.owner_patient_user_id == g.current_user.id:
         return True
@@ -209,6 +212,9 @@ def scoped_document_query():
         .order_by(MedicalDocument.created_at.desc())
     )
 
+    if g.current_user.role == ROLE_ADMIN:
+        return query
+    query = query.where(MedicalDocument.classification != CLASSIFICATION_ADMIN_ONLY)
     if g.current_user.role == ROLE_PATIENT:
         return query.where(MedicalDocument.owner_patient_user_id == g.current_user.id)
     if g.current_user.role == ROLE_DOCTOR:
@@ -216,7 +222,7 @@ def scoped_document_query():
         if not doctor_profile:
             return None
         return query.where(MedicalDocument.author_doctor_id == doctor_profile.id)
-    if g.current_user.role in {ROLE_STAFF, ROLE_ADMIN}:
+    if g.current_user.role == ROLE_STAFF:
         return query
 
     abort(403)
@@ -251,15 +257,6 @@ def profile():
 def search_doctors():
     search_term = request.args.get("q", "").strip()
     department = request.args.get("department", "").strip()
-    record_security_event(
-        "SQLI_DOCTOR_SEARCH_USED",
-        severity="MEDIUM",
-        details={
-            "query_length": len(search_term),
-            "department_length": len(department),
-        },
-        commit=False,
-    )
 
     sql = """
         SELECT
@@ -293,11 +290,6 @@ def search_doctors():
         db.session.commit()
     except SQLAlchemyError:
         db.session.rollback()
-        record_security_event(
-            "SQLI_QUERY_ERROR",
-            severity="LOW",
-            details={"surface": "doctor_search_api"},
-        )
         return jsonify({"error": SEARCH_SQL_ERROR_MESSAGE}), 400
 
     return jsonify(
@@ -313,12 +305,6 @@ def search_doctors():
 @api_bp.get("/public/clinic-guides/search")
 def search_public_clinic_guides():
     search_term = request.args.get("q", "").strip()
-    record_security_event(
-        "SQLI_CLINIC_GUIDE_SEARCH_USED",
-        severity="MEDIUM",
-        details={"query_length": len(search_term)},
-        commit=False,
-    )
 
     sql = f"""
         SELECT
@@ -352,14 +338,66 @@ def search_public_clinic_guides():
         db.session.commit()
     except SQLAlchemyError:
         db.session.rollback()
-        record_security_event(
-            "SQLI_QUERY_ERROR",
-            severity="LOW",
-            details={"surface": "clinic_guides_api"},
-        )
         return jsonify({"error": SEARCH_SQL_ERROR_MESSAGE}), 400
 
     return jsonify({"clinic_guides": [serialize_public_guide(row) for row in rows]})
+
+
+@api_bp.get("/documents/referral-link-preview")
+@login_required
+def preview_referral_link():
+    url = request.args.get("url", "").strip()
+    if not url:
+        return jsonify({"error": "url is required"}), 400
+
+    try:
+        response = requests.get(url, timeout=5)
+    except requests.RequestException:
+        return jsonify({"error": "진료의뢰서 링크를 가져오지 못했습니다."}), 502
+
+    return jsonify(
+        {
+            "url": url,
+            "status_code": response.status_code,
+            "content": response.text[:5000],
+        }
+    )
+
+
+@api_bp.get("/public/clinic-guides/download")
+def download_public_clinic_guide():
+    document_id = request.args.get("document_id", "").strip()
+    if not document_id:
+        return jsonify({"error": "document_id is required"}), 400
+
+    sql = f"""
+        SELECT
+            medical_documents.public_id AS id,
+            medical_documents.title AS title,
+            medical_documents.classification AS classification,
+            medical_documents.file_path AS file_path
+        FROM medical_documents
+        WHERE medical_documents.classification = '{CLASSIFICATION_PUBLIC}'
+            AND medical_documents.public_id = '{document_id}'
+        ORDER BY medical_documents.created_at DESC
+        LIMIT 1
+    """
+
+    try:
+        row = db.session.execute(text(sql)).mappings().first()
+        db.session.commit()
+    except SQLAlchemyError:
+        db.session.rollback()
+        return jsonify({"error": SEARCH_SQL_ERROR_MESSAGE}), 400
+
+    if not row:
+        abort(404)
+
+    return storage.send_stored_file(
+        row["file_path"],
+        os.path.basename(row["file_path"]),
+        as_attachment=True,
+    )
 
 
 @api_bp.get("/appointments")
@@ -462,11 +500,18 @@ def render_pdf():
     filename = f"{filename_base[:80]}-{uuid4().hex}.pdf"
     relative_dir = safe_join("generated_pdfs", g.current_user.public_id)
     relative_path = safe_join(relative_dir, filename)
-    absolute_dir = safe_join(storage_root(), relative_dir)
-    absolute_path = safe_join(storage_root(), relative_path)
-    os.makedirs(absolute_dir, exist_ok=True)
 
-    render_text_pdf(absolute_path, title, body)
+    tmp = tempfile.NamedTemporaryFile(suffix=".pdf", delete=False)
+    tmp.close()
+    try:
+        try:
+            render_text_pdf(tmp.name, title, body)
+        except PdfRenderError as exc:
+            return jsonify({"error": f"PDF 렌더링 중 오류가 발생했습니다: {exc}"}), 500
+        with open(tmp.name, "rb") as fh:
+            storage.save_bytes(relative_path, fh.read())
+    finally:
+        os.unlink(tmp.name)
 
     generated_pdf = GeneratedPdf(
         generated_by_user=g.current_user,
@@ -490,11 +535,9 @@ def download_pdf(public_id):
     if not can_download_pdf(generated_pdf):
         abort(403)
 
-    file_path = safe_join(storage_root(), generated_pdf.storage_path)
-    if not file_path or not os.path.isfile(file_path):
-        abort(404)
-
-    return send_file(file_path, as_attachment=True, download_name=generated_pdf.filename)
+    return storage.send_stored_file(
+        generated_pdf.storage_path, generated_pdf.filename, as_attachment=True
+    )
 
 
 @api_bp.post("/storage/upload")
@@ -515,10 +558,7 @@ def upload_document():
     stored_filename = f"{uuid4().hex}-{original_filename}"
     relative_dir = safe_join("uploads", owner.public_id)
     relative_path = safe_join(relative_dir, stored_filename)
-    absolute_dir = safe_join(storage_root(), relative_dir)
-    absolute_path = safe_join(storage_root(), relative_path)
-    os.makedirs(absolute_dir, exist_ok=True)
-    uploaded_file.save(absolute_path)
+    storage.save_upload(relative_path, uploaded_file)
 
     document = MedicalDocument(
         owner_patient=owner,
@@ -527,7 +567,7 @@ def upload_document():
         document_type=request.form.get("document_type", "").strip() or "테스트 문서",
         classification=request.form.get("classification", "").strip() or CLASSIFICATION_INTERNAL,
         file_path=relative_path,
-        file_size=os.path.getsize(absolute_path),
+        file_size=storage.stored_file_size(relative_path),
     )
     db.session.add(document)
     db.session.commit()
@@ -551,14 +591,8 @@ def download_document(public_id):
     if not can_view_document(document):
         abort(403)
 
-    file_path = safe_join(storage_root(), document.file_path)
-    if not file_path or not os.path.isfile(file_path):
-        abort(404)
-
-    detect_bulk_document_download(document)
-
-    return send_file(
-        file_path,
+    return storage.send_stored_file(
+        document.file_path,
+        os.path.basename(document.file_path),
         as_attachment=True,
-        download_name=os.path.basename(document.file_path),
     )

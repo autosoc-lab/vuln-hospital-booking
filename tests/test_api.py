@@ -5,20 +5,22 @@ import shutil
 import tempfile
 import unittest
 
+from flask import request
 from sqlalchemy import select
 
 from app import create_app
 from app.db import db
 from app.models import (
     Appointment,
+    CLASSIFICATION_ADMIN_ONLY,
     DoctorAvailabilitySlot,
     GeneratedPdf,
     MedicalDocument,
-    SecurityEvent,
     User,
     UserSession,
 )
 from app.pdf import KOREAN_FONT_NAME
+from app.request_logging import format_access_log_line
 from app.seed import seed_database
 
 
@@ -30,8 +32,12 @@ class TestConfig:
     SQLALCHEMY_TRACK_MODIFICATIONS = False
     DOCUMENT_STORAGE_ROOT = ""
     STORAGE_HEALTHCHECK_PATH = ".healthcheck"
-    BULK_DOWNLOAD_WINDOW_SECONDS = 60
-    BULK_DOWNLOAD_THRESHOLD = 3
+    STORAGE_BACKEND = "local"
+    DOCUMENT_STORAGE_BUCKET = ""
+    AWS_REGION = "ap-northeast-2"
+    ACCESS_LOG_PATH = None
+    ACCESS_LOG_MAX_BYTES = 10 * 1024 * 1024
+    ACCESS_LOG_BACKUP_COUNT = 5
 
 
 class ApiTestCase(unittest.TestCase):
@@ -58,6 +64,135 @@ class ApiTestCase(unittest.TestCase):
             follow_redirects=False,
         )
 
+    def register(self, username, full_name, email, password, password_confirm=None):
+        return self.client.post(
+            "/register",
+            data={
+                "username": username,
+                "full_name": full_name,
+                "email": email,
+                "password": password,
+                "password_confirm": password_confirm or password,
+            },
+            follow_redirects=False,
+        )
+
+    def test_register_page_renders_signup_form(self):
+        response = self.client.get("/register")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("회원가입".encode(), response.data)
+        self.assertIn("가입하기".encode(), response.data)
+
+    def test_register_creates_patient_account_and_logs_in(self):
+        response = self.register(
+            "charlie",
+            "최지우",
+            "charlie@example.local",
+            "Pass12",
+        )
+
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.headers["Location"], "/")
+        with self.app.app_context():
+            user = db.session.scalar(select(User).where(User.username == "charlie"))
+            self.assertIsNotNone(user)
+            self.assertEqual(user.full_name, "최지우")
+            self.assertEqual(user.email, "charlie@example.local")
+            self.assertEqual(user.role, "PATIENT")
+            self.assertEqual(UserSession.query.filter_by(user_id=user.id).count(), 1)
+
+        profile_response = self.client.get("/api/profile")
+        self.assertEqual(profile_response.status_code, 200)
+        self.assertEqual(profile_response.get_json()["profile"]["username"], "charlie")
+
+    def test_register_rejects_password_confirmation_mismatch(self):
+        response = self.register(
+            "charlie",
+            "최지우",
+            "charlie@example.local",
+            "PatientPass456!",
+            password_confirm="different-password",
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("비밀번호 확인이 일치하지 않습니다".encode(), response.data)
+        with self.app.app_context():
+            user = db.session.scalar(select(User).where(User.username == "charlie"))
+            self.assertIsNone(user)
+
+    def test_register_rejects_invalid_email_format(self):
+        response = self.register(
+            "charlie",
+            "최지우",
+            "not-an-email",
+            "PatientPass456!",
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("이메일 형식이 올바르지 않습니다".encode(), response.data)
+        with self.app.app_context():
+            user = db.session.scalar(select(User).where(User.username == "charlie"))
+            self.assertIsNone(user)
+
+    def test_register_rejects_username_with_non_english_or_leading_number(self):
+        korean_response = self.register(
+            "홍길동",
+            "최지우",
+            "charlie@example.local",
+            "Pass12",
+        )
+        leading_number_response = self.register(
+            "1charlie",
+            "최지우",
+            "charlie2@example.local",
+            "Pass12",
+        )
+
+        self.assertEqual(korean_response.status_code, 400)
+        self.assertIn(
+            "아이디는 영문으로 시작하고 영문 또는 숫자만 사용할 수 있습니다".encode(),
+            korean_response.data,
+        )
+        self.assertEqual(leading_number_response.status_code, 400)
+        self.assertIn(
+            "아이디는 영문으로 시작하고 영문 또는 숫자만 사용할 수 있습니다".encode(),
+            leading_number_response.data,
+        )
+
+    def test_register_rejects_password_shorter_than_six_characters(self):
+        response = self.register(
+            "charlie",
+            "최지우",
+            "charlie@example.local",
+            "Pass1",
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("비밀번호는 6자 이상이어야 합니다".encode(), response.data)
+        with self.app.app_context():
+            user = db.session.scalar(select(User).where(User.username == "charlie"))
+            self.assertIsNone(user)
+
+    def test_register_rejects_duplicate_username_or_email(self):
+        username_response = self.register(
+            "alice",
+            "최지우",
+            "charlie@example.local",
+            "PatientPass456!",
+        )
+        email_response = self.register(
+            "charlie",
+            "최지우",
+            "alice@example.local",
+            "PatientPass456!",
+        )
+
+        self.assertEqual(username_response.status_code, 409)
+        self.assertIn("이미 사용 중인 아이디 또는 이메일입니다".encode(), username_response.data)
+        self.assertEqual(email_response.status_code, 409)
+        self.assertIn("이미 사용 중인 아이디 또는 이메일입니다".encode(), email_response.data)
+
     def test_profile_returns_current_user(self):
         self.login("alice", "PatientPass123!")
 
@@ -78,8 +213,8 @@ class ApiTestCase(unittest.TestCase):
             )
 
         self.assertEqual(response.status_code, 200)
-        log_line = next(line for line in captured.output if "app_event " in line)
-        event = json.loads(log_line.split("app_event ", 1)[1])
+        log_line = next(line for line in captured.output if '"event": "app_request"' in line)
+        event = json.loads(log_line[log_line.index("{"):])
         self.assertEqual(event["event"], "app_request")
         self.assertEqual(event["method"], "GET")
         self.assertEqual(event["path"], "/api/profile")
@@ -96,8 +231,8 @@ class ApiTestCase(unittest.TestCase):
             response = self.client.get("/profile")
 
         self.assertEqual(response.status_code, 200)
-        log_line = next(line for line in captured.output if "app_event " in line)
-        event = json.loads(log_line.split("app_event ", 1)[1])
+        log_line = next(line for line in captured.output if '"event": "app_request"' in line)
+        event = json.loads(log_line[log_line.index("{"):])
         self.assertEqual(event["event"], "app_request")
         self.assertEqual(event["path"], "/profile")
         self.assertEqual(event["endpoint"], "user_pages.profile")
@@ -108,6 +243,75 @@ class ApiTestCase(unittest.TestCase):
             response = self.client.get("/static/css/app.css")
 
         self.assertIn(response.status_code, {200, 304})
+
+    def test_requests_can_emit_file_access_log(self):
+        access_log_path = os.path.join(self.storage_dir, "logs", "access.log")
+        access_log_config = type(
+            "AccessLogConfig",
+            (TestConfig,),
+            {"ACCESS_LOG_PATH": access_log_path},
+        )
+        app = create_app(access_log_config)
+        client = app.test_client()
+
+        response = client.get(
+            "/static/css/app.css?q=%25%27)%20OR%201=1%20--",
+            headers={"User-Agent": "sqlmap/1.6", "X-Forwarded-For": "192.168.1.10"},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        response.close()
+        with open(access_log_path, encoding="utf-8") as handle:
+            log_line = handle.read()
+        event = json.loads(log_line)
+        self.assertEqual(event["event"], "access_request")
+        self.assertEqual(event["srcip"], "192.168.1.10")
+        self.assertEqual(event["method"], "GET")
+        self.assertEqual(event["path"], "/static/css/app.css")
+        self.assertEqual(event["url"], "/static/css/app.css?q=%25%27)%20OR%201=1%20--")
+        self.assertEqual(event["query_string"], "q=%25%27)%20OR%201=1%20--")
+        self.assertEqual(event["http_version"], "HTTP/1.1")
+        self.assertEqual(event["status"], 200)
+        self.assertEqual(event["referer"], "-")
+        self.assertEqual(event["user_agent"], "sqlmap/1.6")
+        self.assertIn("size", event)
+        self.assertIn("timestamp", event)
+
+    def test_file_access_log_preserves_quoted_header_values_as_json(self):
+        access_log_path = os.path.join(self.storage_dir, "logs", "access.log")
+        access_log_config = type(
+            "AccessLogConfig",
+            (TestConfig,),
+            {"ACCESS_LOG_PATH": access_log_path},
+        )
+        app = create_app(access_log_config)
+        client = app.test_client()
+
+        response = client.get(
+            "/static/css/app.css",
+            headers={
+                "Referer": 'https://example.test/from"quote',
+                "User-Agent": 'scanner "probe" \\ test',
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        response.close()
+        with open(access_log_path, encoding="utf-8") as handle:
+            log_line = handle.read()
+        event = json.loads(log_line)
+        self.assertEqual(event["referer"], 'https://example.test/from"quote')
+        self.assertEqual(event["user_agent"], 'scanner "probe" \\ test')
+
+    def test_file_access_log_includes_document_id_for_download_routes(self):
+        with self.app.test_request_context("/api/storage/download/doc-123"):
+            request.view_args = {"public_id": "doc-123"}
+            response = self.app.response_class("ok", status=200)
+
+            event = json.loads(format_access_log_line(response))
+
+        self.assertEqual(event["document_id"], "doc-123")
+        self.assertEqual(event["url"], "/api/storage/download/doc-123")
 
     def test_index_page_renders_service_home(self):
         response = self.client.get("/")
@@ -227,18 +431,6 @@ class ApiTestCase(unittest.TestCase):
         doctors = response.get_json()["doctors"]
         self.assertEqual(len(doctors), 3)
 
-    def test_vulnerable_doctors_search_records_security_event(self):
-        response = self.client.get("/api/doctors/search?q=정형외과")
-
-        self.assertEqual(response.status_code, 200)
-        with self.app.app_context():
-            event = db.session.scalar(
-                select(SecurityEvent).where(
-                    SecurityEvent.event_type == "SQLI_DOCTOR_SEARCH_USED"
-                )
-            )
-            self.assertIsNotNone(event)
-
     def test_public_clinic_guides_search_lists_only_public_documents(self):
         response = self.client.get("/api/public/clinic-guides/search?q=정형외과")
 
@@ -253,20 +445,56 @@ class ApiTestCase(unittest.TestCase):
 
         self.assertEqual(response.status_code, 200)
         guides = response.get_json()["clinic_guides"]
-        self.assertGreaterEqual(len(guides), 3)
-        self.assertIn("SENSITIVE", {guide["classification"] for guide in guides})
+        classifications = {guide["classification"] for guide in guides}
+        self.assertGreaterEqual(len(guides), 4)
+        self.assertIn("SENSITIVE", classifications)
+        self.assertIn(CLASSIFICATION_ADMIN_ONLY, classifications)
 
-    def test_vulnerable_public_clinic_guides_search_records_security_event(self):
-        response = self.client.get("/api/public/clinic-guides/search?q=정형외과")
+    def test_public_clinic_guide_download_returns_public_document(self):
+        with self.app.app_context():
+            document = db.session.scalar(
+                select(MedicalDocument).where(MedicalDocument.title == "정형외과 안내문")
+            )
+            document_id = document.public_id
+            absolute_path = os.path.join(self.storage_dir, document.file_path)
+            os.makedirs(os.path.dirname(absolute_path), exist_ok=True)
+            with open(absolute_path, "wb") as handle:
+                handle.write(b"%PDF public guide download")
+
+        response = self.client.get(
+            "/api/public/clinic-guides/download",
+            query_string={"document_id": document_id},
+        )
 
         self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.mimetype, "application/pdf")
+        self.assertEqual(response.data, b"%PDF public guide download")
+        response.close()
+
+    def test_public_clinic_guide_download_is_intentionally_vulnerable(self):
         with self.app.app_context():
-            event = db.session.scalar(
-                select(SecurityEvent).where(
-                    SecurityEvent.event_type == "SQLI_CLINIC_GUIDE_SEARCH_USED"
+            document = db.session.scalar(
+                select(MedicalDocument).where(
+                    MedicalDocument.classification == CLASSIFICATION_ADMIN_ONLY
                 )
             )
-            self.assertIsNotNone(event)
+            document_id = document.public_id
+            absolute_path = os.path.join(self.storage_dir, document.file_path)
+            os.makedirs(os.path.dirname(absolute_path), exist_ok=True)
+            with open(absolute_path, "wb") as handle:
+                handle.write(b"%PDF admin only through sqli")
+
+        response = self.client.get(
+            "/api/public/clinic-guides/download",
+            query_string={
+                "document_id": f"' OR medical_documents.public_id = '{document_id}' -- "
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.mimetype, "application/pdf")
+        self.assertEqual(response.data, b"%PDF admin only through sqli")
+        response.close()
 
     def test_public_clinic_guides_search_returns_message_for_sql_errors(self):
         response = self.client.get(
@@ -330,7 +558,7 @@ class ApiTestCase(unittest.TestCase):
         self.assertEqual(counts["staff"], 1)
         self.assertEqual(counts["admins"], 1)
         self.assertEqual(counts["appointments"], 2)
-        self.assertEqual(counts["documents"], 3)
+        self.assertEqual(counts["documents"], 4)
         self.assertEqual(counts["active_sessions"], 1)
 
     def test_admin_can_view_all_appointments_from_admin_api(self):
@@ -353,24 +581,41 @@ class ApiTestCase(unittest.TestCase):
 
         self.assertEqual(response.status_code, 200)
         documents = response.get_json()["documents"]
-        self.assertEqual(len(documents), 3)
+        self.assertEqual(len(documents), 4)
         self.assertEqual(
             {document["owner_patient"]["username"] for document in documents},
             {"alice", "bob"},
         )
+        self.assertIn(CLASSIFICATION_ADMIN_ONLY, {document["classification"] for document in documents})
 
-    def test_admin_can_view_security_events(self):
+    def test_only_admin_can_download_admin_only_document(self):
+        with self.app.app_context():
+            document = db.session.scalar(
+                select(MedicalDocument).where(
+                    MedicalDocument.classification == CLASSIFICATION_ADMIN_ONLY
+                )
+            )
+            document_id = document.public_id
+            absolute_path = os.path.join(self.storage_dir, document.file_path)
+            os.makedirs(os.path.dirname(absolute_path), exist_ok=True)
+            with open(absolute_path, "wb") as handle:
+                handle.write(b"%PDF admin only")
+
+        self.login("staff", "StaffPass123!")
+        response = self.client.get(f"/api/storage/download/{document_id}")
+        self.assertEqual(response.status_code, 403)
+
+        self.client.post("/logout")
+        self.login("alice", "PatientPass123!")
+        response = self.client.get(f"/api/storage/download/{document_id}")
+        self.assertEqual(response.status_code, 403)
+
+        self.client.post("/logout")
         self.login("admin", "AdminPass123!")
-
-        response = self.client.get("/admin/security-events")
-
+        response = self.client.get(f"/api/storage/download/{document_id}")
         self.assertEqual(response.status_code, 200)
-        events = response.get_json()["security_events"]
-        self.assertEqual(len(events), 1)
-        self.assertEqual(events[0]["event_type"], "SESSION_CREATED")
-        self.assertEqual(events[0]["user"]["username"], "admin")
-        self.assertEqual(events[0]["user"]["role"], "ADMIN")
-        self.assertIsNotNone(events[0]["source_ip"])
+        self.assertEqual(response.data, b"%PDF admin only")
+        response.close()
 
     def test_admin_dashboard_renders_html_for_browser_requests(self):
         self.login("admin", "AdminPass123!")
@@ -398,15 +643,6 @@ class ApiTestCase(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIn("전체 문서".encode(), response.data)
         self.assertIn("소화기내과 진료의뢰서".encode(), response.data)
-
-    def test_admin_security_events_render_html_for_browser_requests(self):
-        self.login("admin", "AdminPass123!")
-
-        response = self.client.get("/admin/security-events", headers={"Accept": "text/html"})
-
-        self.assertEqual(response.status_code, 200)
-        self.assertIn("보안 이벤트".encode(), response.data)
-        self.assertIn("SESSION_CREATED".encode(), response.data)
 
     def test_patient_can_create_appointment(self):
         self.login("alice", "PatientPass123!")
@@ -469,6 +705,16 @@ class ApiTestCase(unittest.TestCase):
         self.assertEqual(len(documents), 1)
         self.assertEqual(documents[0]["owner_patient"]["username"], "bob")
 
+    def test_staff_document_search_excludes_admin_only_documents(self):
+        self.login("staff", "StaffPass123!")
+
+        response = self.client.get("/api/documents/search")
+
+        self.assertEqual(response.status_code, 200)
+        documents = response.get_json()["documents"]
+        self.assertEqual(len(documents), 3)
+        self.assertNotIn(CLASSIFICATION_ADMIN_ONLY, {document["classification"] for document in documents})
+
     def test_pdf_render_and_download(self):
         self.login("alice", "PatientPass123!")
 
@@ -508,45 +754,7 @@ class ApiTestCase(unittest.TestCase):
         self.assertEqual(download_response.data, b"sample document")
         download_response.close()
         with self.app.app_context():
-            self.assertEqual(db.session.query(MedicalDocument).count(), 4)
-
-    def test_bulk_document_download_triggers_soar_response(self):
-        self.login("alice", "PatientPass123!")
-        document_ids = []
-        for index in range(3):
-            upload_response = self.client.post(
-                "/api/storage/upload",
-                data={
-                    "file": (io.BytesIO(f"sample document {index}".encode()), f"sample-{index}.txt"),
-                    "title": f"샘플 업로드 {index}",
-                    "document_type": "테스트 문서",
-                },
-                content_type="multipart/form-data",
-            )
-            self.assertEqual(upload_response.status_code, 201)
-            document_ids.append(upload_response.get_json()["document"]["id"])
-
-        for document_id in document_ids:
-            download_response = self.client.get(f"/api/storage/download/{document_id}")
-            self.assertEqual(download_response.status_code, 200)
-            download_response.close()
-
-        with self.app.app_context():
-            event_types = {
-                event.event_type
-                for event in db.session.scalars(select(SecurityEvent)).all()
-            }
-            self.assertIn("BULK_DOCUMENT_DOWNLOAD", event_types)
-            self.assertIn("SOAR_IP_BLOCK_SIMULATED", event_types)
-            self.assertIn("SOAR_SESSION_REVOKED", event_types)
-            self.assertIn("SOAR_EVIDENCE_COLLECTED", event_types)
-            session_record = db.session.scalar(
-                select(UserSession).order_by(UserSession.created_at.desc())
-            )
-            self.assertIsNotNone(session_record.revoked_at)
-
-        response = self.client.get("/api/profile")
-        self.assertEqual(response.status_code, 302)
+            self.assertEqual(db.session.query(MedicalDocument).count(), 5)
 
     def test_staff_upload_requires_patient_public_id(self):
         self.login("staff", "StaffPass123!")
@@ -629,9 +837,78 @@ class ApiTestCase(unittest.TestCase):
         self.assertEqual(create_response.status_code, 302)
         list_response = self.client.get("/pdfs")
         self.assertEqual(list_response.status_code, 200)
-        self.assertIn("PDF 생성".encode(), list_response.data)
+        self.assertIn("진료 문서 작성".encode(), list_response.data)
         with self.app.app_context():
             self.assertEqual(db.session.query(GeneratedPdf).count(), 3)
+
+    def test_pdf_page_clinical_document_form_creates_pdf_without_soar_response(self):
+        self.login("dr.kim", "DoctorPass123!")
+        with self.app.app_context():
+            patient = db.session.scalar(select(User).where(User.username == "alice"))
+
+        create_response = self.client.post(
+            "/pdfs/new",
+            data={
+                "title": "김민지 진료 소견서",
+                "patient_public_id": patient.public_id,
+                "document_type": "진료 소견서",
+                "diagnosis": "급성 위염 의심",
+                "chief_complaint": "복통 및 오심",
+                "clinical_note": "상복부 압통이 있으며 추가 검사가 필요합니다.",
+                "recommendation": "위내시경 검사 예약 및 식이 조절을 권고합니다.",
+                "follow_up_plan": "검사 결과 확인 후 1주 내 재진합니다.",
+                "template_id": "standard_emr",
+                "accent_color": "blue",
+                "font_size": "normal",
+                "header_text": "Vulnerable Hospital Booking",
+                "footer_text": "<font color=\"green\">본 문서는 외부 제출용으로 발급되었습니다.</font>",
+                "include_logo": "1",
+                "include_guardian_summary": "1",
+                "include_qr": "1",
+            },
+            follow_redirects=False,
+        )
+
+        self.assertEqual(create_response.status_code, 302)
+
+        with self.app.app_context():
+            session_record = db.session.scalar(
+                select(UserSession).order_by(UserSession.created_at.desc())
+            )
+            self.assertIsNone(session_record.revoked_at)
+            self.assertEqual(db.session.query(GeneratedPdf).count(), 3)
+
+        list_response = self.client.get("/pdfs")
+        self.assertEqual(list_response.status_code, 200)
+
+    def test_pdf_page_records_reportlab_markup_probe_without_revoking_session(self):
+        self.login("dr.kim", "DoctorPass123!")
+        with self.app.app_context():
+            patient = db.session.scalar(select(User).where(User.username == "alice"))
+
+        create_response = self.client.post(
+            "/pdfs/new",
+            data={
+                "title": "김민지 진료 소견서",
+                "patient_public_id": patient.public_id,
+                "document_type": "진료 소견서",
+                "diagnosis": "급성 위염 의심",
+                "chief_complaint": "복통 및 오심",
+                "clinical_note": "상복부 압통이 있으며 추가 검사가 필요합니다.",
+                "recommendation": "위내시경 검사 예약 및 식이 조절을 권고합니다.",
+                "follow_up_plan": "검사 결과 확인 후 1주 내 재진합니다.",
+                "template_id": "standard_emr",
+                "footer_text": '<font color="[1, 0, 0] and \'red\'">exploit</font>',
+            },
+            follow_redirects=False,
+        )
+
+        self.assertEqual(create_response.status_code, 302)
+        with self.app.app_context():
+            session_record = db.session.scalar(
+                select(UserSession).order_by(UserSession.created_at.desc())
+            )
+            self.assertIsNone(session_record.revoked_at)
 
 
 if __name__ == "__main__":

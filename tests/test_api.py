@@ -240,7 +240,41 @@ class ApiTestCase(unittest.TestCase):
         self.assertEqual(event["status_code"], 200)
         self.assertEqual(event["user_role"], "PATIENT")
         self.assertEqual(event["request_id"], "test-request-1")
+        self.assertIsInstance(event["session_id"], int)
+        self.assertFalse(event["session_ip_mismatch"])
+        self.assertFalse(event["session_user_agent_mismatch"])
         self.assertIsInstance(event["duration_ms"], float)
+
+    def test_app_request_log_flags_reused_session_from_different_client(self):
+        self.client.post(
+            "/login",
+            data={"username": "dr.kim", "password": "DoctorPass123!"},
+            headers={"X-Forwarded-For": "10.0.0.10", "User-Agent": "doctor-browser"},
+            follow_redirects=False,
+        )
+        with self.app.app_context():
+            session_record = db.session.scalar(
+                select(UserSession).order_by(UserSession.created_at.desc())
+            )
+            stolen_token = session_record.session_token
+
+        attacker_client = self.app.test_client()
+        attacker_client.set_cookie("hospital_session", stolen_token)
+
+        with self.assertLogs(self.app.logger.name, level="INFO") as captured:
+            response = attacker_client.post(
+                "/api/pdf/render",
+                json={"title": "attack", "body": "test"},
+                headers={"X-Forwarded-For": "203.0.113.10", "User-Agent": "curl/8.0"},
+            )
+
+        self.assertEqual(response.status_code, 201)
+        log_line = next(line for line in captured.output if "app_event " in line)
+        event = json.loads(log_line.split("app_event ", 1)[1])
+        self.assertEqual(event["user_role"], "DOCTOR")
+        self.assertEqual(event["session_id"], session_record.id)
+        self.assertTrue(event["session_ip_mismatch"])
+        self.assertTrue(event["session_user_agent_mismatch"])
 
     def test_page_requests_emit_structured_event_log(self):
         self.login("alice", "PatientPass123!")
@@ -1037,24 +1071,30 @@ class ApiTestCase(unittest.TestCase):
         with self.app.app_context():
             patient = db.session.scalar(select(User).where(User.username == "alice"))
 
-        create_response = self.client.post(
-            "/pdfs/new",
-            data={
-                "title": "김민지 진료 소견서",
-                "patient_public_id": patient.public_id,
-                "document_type": "진료 소견서",
-                "diagnosis": "급성 위염 의심",
-                "chief_complaint": "복통 및 오심",
-                "clinical_note": "상복부 압통이 있으며 추가 검사가 필요합니다.",
-                "recommendation": "위내시경 검사 예약 및 식이 조절을 권고합니다.",
-                "follow_up_plan": "검사 결과 확인 후 1주 내 재진합니다.",
-                "template_id": "standard_emr",
-                "footer_text": '<font color="[1, 0, 0] and \'red\'">exploit</font>',
-            },
-            follow_redirects=False,
-        )
+        with self.assertLogs(self.app.logger.name, level="INFO") as captured:
+            create_response = self.client.post(
+                "/pdfs/new",
+                data={
+                    "title": "김민지 진료 소견서",
+                    "patient_public_id": patient.public_id,
+                    "document_type": "진료 소견서",
+                    "diagnosis": "급성 위염 의심",
+                    "chief_complaint": "복통 및 오심",
+                    "clinical_note": "상복부 압통이 있으며 추가 검사가 필요합니다.",
+                    "recommendation": "위내시경 검사 예약 및 식이 조절을 권고합니다.",
+                    "follow_up_plan": "검사 결과 확인 후 1주 내 재진합니다.",
+                    "template_id": "standard_emr",
+                    "footer_text": '<font color="[1, 0, 0] and \'red\'">exploit</font>',
+                },
+                follow_redirects=False,
+            )
 
         self.assertEqual(create_response.status_code, 302)
+        log_line = next(line for line in captured.output if "security_event " in line)
+        logged_event = json.loads(log_line.split("security_event ", 1)[1])
+        self.assertEqual(logged_event["event"], "security_event")
+        self.assertEqual(logged_event["event_type"], "REPORTLAB_MARKUP_PROBE")
+        self.assertEqual(logged_event["details"]["field"], "footer_text")
         with self.app.app_context():
             event = db.session.scalar(
                 select(SecurityEvent).where(SecurityEvent.event_type == "REPORTLAB_MARKUP_PROBE")

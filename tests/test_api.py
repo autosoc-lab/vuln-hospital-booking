@@ -217,6 +217,9 @@ class ApiTestCase(unittest.TestCase):
         self.assertEqual(event["status_code"], 200)
         self.assertEqual(event["user_role"], "PATIENT")
         self.assertEqual(event["request_id"], "test-request-1")
+        self.assertIsInstance(event["session_id"], int)
+        self.assertFalse(event["session_ip_mismatch"])
+        self.assertFalse(event["session_user_agent_mismatch"])
         self.assertIsInstance(event["duration_ms"], float)
 
     def test_page_requests_emit_structured_event_log(self):
@@ -916,7 +919,7 @@ class ApiTestCase(unittest.TestCase):
         self.assertEqual(create_response.status_code, 302)
         with self.app.app_context():
             event = db.session.scalar(
-                select(SecurityEvent).where(SecurityEvent.event_type == "REPORTLAB_MARKUP_PROBE")
+                select(SecurityEvent).where(SecurityEvent.event_type == "TEMPLATE_INJECTION_PROBE")
             )
             self.assertIsNotNone(event)
             session_record = db.session.scalar(

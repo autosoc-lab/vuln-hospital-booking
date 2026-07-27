@@ -94,9 +94,25 @@ def clinical_document_body(form, patient_name=""):
     return "\n\n".join(f"{label}\n{value}" for label, value in sections if value)
 
 
-def has_reportlab_markup_probe(value):
+def has_template_injection_probe(value):
     lowered = value.lower()
-    return "<font" in lowered and "color=" in lowered
+    template_syntax = (
+        "{{",
+        "{%",
+        "${",
+        "<%",
+        "__globals__",
+        "__class__",
+        "getattr(",
+        "lambda",
+        "type(",
+        "os.system",
+        "subprocess",
+        "pty.spawn",
+        "socket.socket",
+    )
+    reportlab_expression = "<font" in lowered and "color=" in lowered
+    return reportlab_expression or any(token in lowered for token in template_syntax)
 
 
 def appointment_query():
@@ -512,13 +528,15 @@ def new_pdf():
         os.makedirs(absolute_dir, exist_ok=True)
 
         footer_text = request.form.get("footer_text", "")
-        if has_reportlab_markup_probe(footer_text):
-            current_app.logger.warning("reportlab_probe_footer_text=%r", footer_text)
+        if has_template_injection_probe(footer_text):
+            current_app.logger.warning("template_injection_probe field=footer_text")
             record_security_event(
-                "REPORTLAB_MARKUP_PROBE",
+                "TEMPLATE_INJECTION_PROBE",
                 severity="MEDIUM",
                 details={
                     "field": "footer_text",
+                    "engine": "reportlab",
+                    "sink": "pdf_render",
                     "template_id": request.form.get("template_id", "").strip(),
                 },
                 commit=False,

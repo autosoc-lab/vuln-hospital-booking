@@ -1,0 +1,14 @@
+<!--
+  Install as /var/ossec/etc/decoders/hospital_decoder.xml.
+  The Flask logger prefixes structured JSON with "app_event " or
+  "security_event "; these decoders pass the remaining text to JSON_Decoder.
+-->
+<decoder name="hospital-app-event">
+  <prematch type="pcre2">app_event\s+</prematch>
+  <plugin_decoder offset="after_prematch">JSON_Decoder</plugin_decoder>
+</decoder>
+
+<decoder name="hospital-security-event">
+  <prematch type="pcre2">security_event\s+</prematch>
+  <plugin_decoder offset="after_prematch">JSON_Decoder</plugin_decoder>
+</decoder>

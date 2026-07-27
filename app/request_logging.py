@@ -7,6 +7,8 @@ from logging.handlers import RotatingFileHandler
 
 from flask import current_app, g, request
 
+from app.auth import hash_value
+
 
 IGNORED_EVENT_PATH_PREFIXES = ("/static/",)
 
@@ -30,6 +32,9 @@ def log_app_event(response):
         duration_ms = round((time.perf_counter() - started_at) * 1000, 2)
 
     current_user = getattr(g, "current_user", None)
+    current_session = getattr(g, "current_session", None)
+    remote_addr = request.headers.get("X-Forwarded-For", request.remote_addr)
+    user_agent_hash = hash_value(request.headers.get("User-Agent", ""))
     event = {
         "event": "app_request",
         "method": request.method,
@@ -37,11 +42,24 @@ def log_app_event(response):
         "endpoint": request.endpoint,
         "status_code": response.status_code,
         "duration_ms": duration_ms,
-        "remote_addr": request.headers.get("X-Forwarded-For", request.remote_addr),
+        "remote_addr": remote_addr,
+        "source_ip": remote_addr,
         "user_id": current_user.public_id if current_user else None,
         "user_role": current_user.role if current_user else None,
         "content_length": request.content_length,
     }
+
+    if current_session:
+        event["session_id"] = current_session.id
+        event["session_ip_mismatch"] = (
+            bool(current_session.source_ip)
+            and bool(remote_addr)
+            and current_session.source_ip != remote_addr
+        )
+        event["session_user_agent_mismatch"] = (
+            bool(current_session.user_agent_hash)
+            and current_session.user_agent_hash != user_agent_hash
+        )
 
     request_id = request.headers.get("X-Request-ID")
     if request_id:

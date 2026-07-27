@@ -16,6 +16,7 @@
             <a href="{{ url_for('user_pages.doctors') }}">의료진</a>
             <a href="{{ url_for('user_pages.appointments') }}">예약</a>
             <a href="{{ url_for('user_pages.documents') }}">문서</a>
+            <a href="{{ url_for('user_pages.referral_link_preview') }}">진료의뢰서 링크</a>
             {% if g.current_user.role == "DOCTOR" %}
               <a href="{{ url_for('user_pages.pdfs') }}">진료 문서 생성</a>
             {% endif %}

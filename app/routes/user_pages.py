@@ -1,6 +1,7 @@
 import os
 from uuid import uuid4
 
+import requests
 from flask import (
     Blueprint,
     abort,
@@ -164,7 +165,6 @@ def doctors():
             "query_length": len(search_term),
             "department_length": len(department_name),
         },
-        commit=False,
     )
 
     sql = """
@@ -405,6 +405,31 @@ def download_document(public_id):
     )
 
 
+@user_pages_bp.get("/documents/referral-link-preview")
+@login_required
+def referral_link_preview():
+    url = request.args.get("url", "").strip()
+    content = None
+    status_code = None
+    error_message = None
+
+    if url:
+        try:
+            response = requests.get(url, timeout=5)
+            content = response.text[:5000]
+            status_code = response.status_code
+        except requests.RequestException:
+            error_message = "진료의뢰서 링크를 가져오지 못했습니다."
+
+    return render_template(
+        "referral_link_preview.html",
+        url=url,
+        content=content,
+        status_code=status_code,
+        error_message=error_message,
+    )
+
+
 @user_pages_bp.get("/profile")
 @login_required
 def profile():
@@ -521,7 +546,6 @@ def new_pdf():
                     "field": "footer_text",
                     "template_id": request.form.get("template_id", "").strip(),
                 },
-                commit=False,
             )
 
         try:

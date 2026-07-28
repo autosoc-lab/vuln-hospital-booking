@@ -99,6 +99,8 @@ export BULK_DOWNLOAD_WINDOW_SECONDS=60
 export BULK_DOWNLOAD_THRESHOLD=5
 ```
 
+이와 별도로, 표준 요청 로그(`app/request_logging.py`)가 CloudWatch 등으로 전달되고 Wazuh가 그 로그를 분석해 SQLi/대량 다운로드 패턴을 판단하는 탐지 경로도 함께 동작합니다(`detection-rules/vuln_hospital_rules.xml`).
+
 ## 인증 기능 확인
 
 Docker 환경에서 서버와 DB를 실행한 뒤 DB를 초기화합니다.

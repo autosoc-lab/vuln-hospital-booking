@@ -1,5 +1,4 @@
 import io
-import json
 import os
 import shutil
 import tempfile
@@ -36,6 +35,9 @@ class TestConfig:
     BULK_DOWNLOAD_WINDOW_SECONDS = 60
     BULK_DOWNLOAD_THRESHOLD = 3
     APP_ACCESS_LOG_ENABLED = True
+    STORAGE_BACKEND = "local"
+    DOCUMENT_STORAGE_BUCKET = ""
+    AWS_REGION = "ap-northeast-2"
     ACCESS_LOG_PATH = None
     ACCESS_LOG_MAX_BYTES = 10 * 1024 * 1024
     ACCESS_LOG_BACKUP_COUNT = 5
@@ -230,7 +232,7 @@ class ApiTestCase(unittest.TestCase):
             response = self.client.get(
                 "/api/profile",
                 headers={"X-Request-ID": "test-request-1"},
-            )
+        )
 
         self.assertEqual(response.status_code, 200)
         log_line = captured.records[0].getMessage()

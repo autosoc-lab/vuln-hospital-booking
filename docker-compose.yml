@@ -13,7 +13,7 @@ services:
       APP_ACCESS_LOG_ENABLED: "0"
       ACCESS_LOG_PATH: ""
     volumes:
-      - ./logs/web:/var/log/app
+      - ./logs:/var/log/app
     depends_on:
       - db
 

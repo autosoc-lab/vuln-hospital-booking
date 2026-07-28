@@ -35,6 +35,19 @@ def log_app_event(response):
     return response
 
 
+def register_file_logging(app):
+    log_file = app.config.get("APP_LOG_FILE")
+    if not log_file:
+        return
+
+    os.makedirs(os.path.dirname(log_file), exist_ok=True)
+    handler = logging.FileHandler(log_file)
+    handler.setFormatter(logging.Formatter("%(message)s"))
+    handler.setLevel(logging.INFO)
+    app.logger.addHandler(handler)
+    app.logger.setLevel(logging.INFO)
+
+
 def format_access_log_line(response):
     content_length = response.calculate_content_length()
     response_size = content_length if content_length is not None else "-"
@@ -140,6 +153,7 @@ def configure_app_log_format(app):
 
 
 def register_request_event_logging(app):
+    register_file_logging(app)
     configure_app_log_format(app)
     if app.config.get("APP_ACCESS_LOG_ENABLED", True):
         app.after_request(log_app_event)

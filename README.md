@@ -24,6 +24,8 @@ docker compose up --build
 
 브라우저에서 `http://localhost:5001`으로 접속합니다.
 
+Docker 환경의 웹 컨테이너는 Gunicorn으로 Flask 앱을 실행하며, HTTP access log는 Apache combined 형식으로 stdout에 출력합니다. Wazuh에서 Docker stdout 로그를 수집하면 기본 웹 룰의 URL 기반 SQLi/XSS 탐지에 활용할 수 있습니다. 로컬 `python run.py` 실행에서는 앱의 파일 access log가 `ACCESS_LOG_PATH` 설정으로 기록됩니다.
+
 ## 데이터베이스 초기화
 
 Docker 환경에서 테이블을 생성합니다.
@@ -82,13 +84,13 @@ flask --app run seed-db
 | `/api/doctors/search` | `GET` | 공개 의사 검색 |
 | `/api/public/clinic-guides/search` | `GET` | 공개 진료 안내문 검색 |
 
-현재 브랜치의 공개 검색 API들은 SQL Injection 공격 시나리오 재현을 위해 의도적으로 취약한 SQL 문자열 조합을 사용합니다.
+현재 브랜치의 공개 검색 API들은 SQL Injection 공격 시나리오 재현을 위해 의도적으로 취약한 SQL 문자열 조합을 사용합니다. 공개 검색 API 호출 흔적은 Apache combined 형식의 요청 로그로 기록됩니다.
 
 대응 단계에서는 이 취약 SQL 문자열 조합 코드를 제거하고 파라미터 바인딩 쿼리로 교체해 차단 효과를 보여주면 됩니다.
 
 로그인 세션은 실습용으로 DB의 `user_sessions.session_token`에 평문 저장됩니다. 클라이언트는 `hospital_session` 쿠키에 이 토큰만 보관하며, 서버는 매 요청마다 DB에서 토큰을 조회해 계정을 식별합니다. 따라서 SQL Injection으로 관리자 활성 세션 토큰을 탈취하면 해당 토큰만으로 관리자 세션을 재사용할 수 있습니다.
 
-보호된 문서 다운로드가 짧은 시간에 반복되면 `BULK_DOCUMENT_DOWNLOAD` 경보와 함께 SOAR 시뮬레이션 이벤트가 기록되고 현재 세션이 폐기됩니다.
+보호된 문서 다운로드가 짧은 시간에 반복되면 현재 세션이 폐기됩니다.
 
 다운로드 상관분석 임계값은 다음 환경 변수로 조정할 수 있습니다.
 

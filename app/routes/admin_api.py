@@ -18,7 +18,7 @@ from app.models import (
     UserSession,
     utc_now,
 )
-from app.routes.api import isoformat, serialize_appointment, serialize_document
+from app.routes.api import serialize_appointment, serialize_document
 
 admin_api_bp = Blueprint("admin_api", __name__)
 

@@ -7,7 +7,8 @@ from sqlalchemy.exc import SQLAlchemyError
 from app import storage
 from app.db import db
 from app.models import CLASSIFICATION_PUBLIC, MedicalDocument
-from app.security_events import record_security_event
+from app.request_logging import format_current_request_log_line
+from app.security_events import log_security_request
 
 main_bp = Blueprint("main", __name__)
 SEARCH_SQL_ERROR_MESSAGE = "검색어를 처리할 수 없습니다. 검색 조건을 다시 확인해 주세요."
@@ -21,11 +22,7 @@ def index():
 @main_bp.get("/clinic-guides")
 def clinic_guides():
     search_term = request.args.get("q", "").strip()
-    record_security_event(
-        "SQLI_CLINIC_GUIDE_SEARCH_USED",
-        severity="MEDIUM",
-        details={"surface": "page", "query_length": len(search_term)},
-    )
+    log_security_request(commit=False)
 
     sql = f"""
         SELECT
@@ -58,22 +55,9 @@ def clinic_guides():
     try:
         guides = db.session.execute(text(sql)).mappings().all()
         db.session.commit()
-    except SQLAlchemyError as exc:
+    except SQLAlchemyError:
         db.session.rollback()
-        current_app.logger.warning(
-            "clinic_guides_search_sql_error",
-            extra={
-                "surface": "clinic_guides_page",
-                "query_length": len(search_term),
-                "error_type": exc.__class__.__name__,
-            },
-            exc_info=True,
-        )
-        record_security_event(
-            "SQLI_QUERY_ERROR",
-            severity="LOW",
-            details={"surface": "clinic_guides_page"},
-        )
+        current_app.logger.warning(format_current_request_log_line())
         guides = []
         error_message = SEARCH_SQL_ERROR_MESSAGE
 
@@ -116,7 +100,7 @@ def health_ready():
         db.session.execute(text("SELECT 1"))
     except Exception as exc:
         db.session.rollback()
-        current_app.logger.warning("Database readiness check failed: %s", exc)
+        current_app.logger.warning(format_current_request_log_line())
         checks["database"] = "error"
         return jsonify({"status": "not_ready", "checks": checks}), 503
     finally:
@@ -124,8 +108,8 @@ def health_ready():
 
     try:
         storage.check_storage_health()
-    except Exception as exc:
-        current_app.logger.warning("Storage readiness check failed: %s", exc)
+    except Exception:
+        current_app.logger.warning(format_current_request_log_line())
         checks["storage"] = "error"
         return jsonify({"status": "not_ready", "checks": checks}), 503
 

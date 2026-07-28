@@ -3,7 +3,7 @@ from datetime import datetime, timedelta, timezone
 
 from flask import current_app
 from sqlalchemy import func, select
-from werkzeug.security import generate_password_hash
+from werkzeug.security import check_password_hash, generate_password_hash
 
 from app.db import db
 from app.models import (
@@ -96,10 +96,45 @@ def seed_admin_only_document():
     return True
 
 
+def ensure_default_admin_account():
+    admin = db.session.scalar(select(User).where(User.username == "admin"))
+    if not admin:
+        db.session.add(
+            User(
+                username="admin",
+                password_hash=generate_password_hash("AdminPass123!"),
+                role=ROLE_ADMIN,
+                full_name="관리자",
+                email="admin@hospital.local",
+            )
+        )
+        db.session.commit()
+        return True
+
+    changed = False
+    if admin.role != ROLE_ADMIN:
+        admin.role = ROLE_ADMIN
+        changed = True
+    if admin.email != "admin@hospital.local":
+        admin.email = "admin@hospital.local"
+        changed = True
+    if admin.full_name != "관리자":
+        admin.full_name = "관리자"
+        changed = True
+    if not check_password_hash(admin.password_hash, "AdminPass123!"):
+        admin.password_hash = generate_password_hash("AdminPass123!")
+        changed = True
+    if changed:
+        db.session.commit()
+    return changed
+
+
 def seed_database():
     existing_users = db.session.scalar(select(func.count()).select_from(User))
     if existing_users:
-        return seed_admin_only_document()
+        admin_created = ensure_default_admin_account()
+        document_created = seed_admin_only_document()
+        return admin_created or document_created
 
     users = {
         "admin": User(

@@ -96,127 +96,160 @@ def seed_admin_only_document():
     return True
 
 
-def ensure_default_admin_account():
-    admin = db.session.scalar(select(User).where(User.username == "admin"))
-    if not admin:
-        db.session.add(
-            User(
-                username="admin",
-                password_hash=generate_password_hash("AdminPass123!"),
-                role=ROLE_ADMIN,
-                full_name="관리자",
-                email="admin@hospital.local",
-            )
+def ensure_default_user(username, password, role, full_name, email):
+    user = db.session.scalar(select(User).where(User.username == username))
+    if not user:
+        user = User(
+            username=username,
+            password_hash=generate_password_hash(password),
+            role=role,
+            full_name=full_name,
+            email=email,
         )
-        db.session.commit()
-        return True
+        db.session.add(user)
+        return user, True
 
     changed = False
-    if admin.role != ROLE_ADMIN:
-        admin.role = ROLE_ADMIN
+    if user.role != role:
+        user.role = role
         changed = True
-    if admin.email != "admin@hospital.local":
-        admin.email = "admin@hospital.local"
+    if user.full_name != full_name:
+        user.full_name = full_name
         changed = True
-    if admin.full_name != "관리자":
-        admin.full_name = "관리자"
+    if user.email != email:
+        user.email = email
         changed = True
-    if not check_password_hash(admin.password_hash, "AdminPass123!"):
-        admin.password_hash = generate_password_hash("AdminPass123!")
+    if not check_password_hash(user.password_hash, password):
+        user.password_hash = generate_password_hash(password)
         changed = True
-    if changed:
-        db.session.commit()
-    return changed
+    return user, changed
+
+
+def ensure_department(name, description):
+    department = db.session.scalar(select(Department).where(Department.name == name))
+    if not department:
+        department = Department(name=name, description=description)
+        db.session.add(department)
+        return department, True
+
+    if department.description != description:
+        department.description = description
+        return department, True
+    return department, False
+
+
+def ensure_doctor(user, department, name, specialty, bio):
+    doctor = db.session.scalar(select(Doctor).where(Doctor.user_id == user.id))
+    if not doctor:
+        doctor = Doctor(
+            user=user,
+            department=department,
+            name=name,
+            specialty=specialty,
+            bio=bio,
+        )
+        db.session.add(doctor)
+        return doctor, True
+
+    changed = False
+    if doctor.department != department:
+        doctor.department = department
+        changed = True
+    if doctor.name != name:
+        doctor.name = name
+        changed = True
+    if doctor.specialty != specialty:
+        doctor.specialty = specialty
+        changed = True
+    if doctor.bio != bio:
+        doctor.bio = bio
+        changed = True
+    return doctor, changed
 
 
 def seed_database():
-    existing_users = db.session.scalar(select(func.count()).select_from(User))
-    if existing_users:
-        admin_created = ensure_default_admin_account()
-        document_created = seed_admin_only_document()
-        return admin_created or document_created
+    changed = False
+    users = {}
+    for key, values in {
+        "admin": ("admin", "AdminPass123!", ROLE_ADMIN, "관리자", "admin@hospital.local"),
+        "staff": ("staff", "StaffPass123!", ROLE_STAFF, "원무과 직원", "staff@hospital.local"),
+        "patient_alice": (
+            "alice",
+            "PatientPass123!",
+            ROLE_PATIENT,
+            "김민지",
+            "alice@example.local",
+        ),
+        "patient_bob": (
+            "bob",
+            "PatientPass123!",
+            ROLE_PATIENT,
+            "박준호",
+            "bob@example.local",
+        ),
+        "doctor_kim": (
+            "dr.kim",
+            "DoctorPass123!",
+            ROLE_DOCTOR,
+            "김도현",
+            "dr.kim@hospital.local",
+        ),
+        "doctor_lee": (
+            "dr.lee",
+            "DoctorPass123!",
+            ROLE_DOCTOR,
+            "이서연",
+            "dr.lee@hospital.local",
+        ),
+        "doctor_park": (
+            "dr.park",
+            "DoctorPass123!",
+            ROLE_DOCTOR,
+            "박지훈",
+            "dr.park@hospital.local",
+        ),
+    }.items():
+        users[key], user_changed = ensure_default_user(*values)
+        changed = changed or user_changed
+    db.session.flush()
 
-    users = {
-        "admin": User(
-            username="admin",
-            password_hash=generate_password_hash("AdminPass123!"),
-            role=ROLE_ADMIN,
-            full_name="관리자",
-            email="admin@hospital.local",
-        ),
-        "staff": User(
-            username="staff",
-            password_hash=generate_password_hash("StaffPass123!"),
-            role=ROLE_STAFF,
-            full_name="원무과 직원",
-            email="staff@hospital.local",
-        ),
-        "patient_alice": User(
-            username="alice",
-            password_hash=generate_password_hash("PatientPass123!"),
-            role=ROLE_PATIENT,
-            full_name="김민지",
-            email="alice@example.local",
-        ),
-        "patient_bob": User(
-            username="bob",
-            password_hash=generate_password_hash("PatientPass123!"),
-            role=ROLE_PATIENT,
-            full_name="박준호",
-            email="bob@example.local",
-        ),
-        "doctor_kim": User(
-            username="dr.kim",
-            password_hash=generate_password_hash("DoctorPass123!"),
-            role=ROLE_DOCTOR,
-            full_name="김도현",
-            email="dr.kim@hospital.local",
-        ),
-        "doctor_lee": User(
-            username="dr.lee",
-            password_hash=generate_password_hash("DoctorPass123!"),
-            role=ROLE_DOCTOR,
-            full_name="이서연",
-            email="dr.lee@hospital.local",
-        ),
-        "doctor_park": User(
-            username="dr.park",
-            password_hash=generate_password_hash("DoctorPass123!"),
-            role=ROLE_DOCTOR,
-            full_name="박지훈",
-            email="dr.park@hospital.local",
-        ),
-    }
+    departments = {}
+    for key, values in {
+        "internal": ("내과", "일반 내과 진료와 만성질환 상담"),
+        "orthopedics": ("정형외과", "관절, 척추, 근골격계 진료"),
+        "dermatology": ("피부과", "피부 질환과 알레르기 진료"),
+    }.items():
+        departments[key], department_changed = ensure_department(*values)
+        changed = changed or department_changed
+    db.session.flush()
 
-    departments = {
-        "internal": Department(name="내과", description="일반 내과 진료와 만성질환 상담"),
-        "orthopedics": Department(name="정형외과", description="관절, 척추, 근골격계 진료"),
-        "dermatology": Department(name="피부과", description="피부 질환과 알레르기 진료"),
-    }
-
-    doctors = {
-        "kim": Doctor(
-            user=users["doctor_kim"],
-            department=departments["internal"],
-            name="김도현",
-            specialty="소화기내과",
-            bio="위장관 질환과 건강검진 상담을 담당합니다.",
+    doctors = {}
+    for key, values in {
+        "kim": (
+            users["doctor_kim"],
+            departments["internal"],
+            "김도현",
+            "소화기내과",
+            "위장관 질환과 건강검진 상담을 담당합니다.",
         ),
-        "lee": Doctor(
-            user=users["doctor_lee"],
-            department=departments["orthopedics"],
-            name="이서연",
-            specialty="무릎 관절",
-            bio="스포츠 손상과 관절 통증 진료를 담당합니다.",
+        "lee": (
+            users["doctor_lee"],
+            departments["orthopedics"],
+            "이서연",
+            "무릎 관절",
+            "스포츠 손상과 관절 통증 진료를 담당합니다.",
         ),
-        "park": Doctor(
-            user=users["doctor_park"],
-            department=departments["dermatology"],
-            name="박지훈",
-            specialty="아토피 피부염",
-            bio="만성 피부질환과 알레르기성 피부염 진료를 담당합니다.",
+        "park": (
+            users["doctor_park"],
+            departments["dermatology"],
+            "박지훈",
+            "아토피 피부염",
+            "만성 피부질환과 알레르기성 피부염 진료를 담당합니다.",
         ),
-    }
+    }.items():
+        doctors[key], doctor_changed = ensure_doctor(*values)
+        changed = changed or doctor_changed
+    db.session.flush()
 
     base_day = (datetime.now(timezone.utc) + timedelta(days=7)).replace(
         hour=0,
@@ -224,64 +257,86 @@ def seed_database():
         second=0,
         microsecond=0,
     )
-    slots = {
-        "kim_0900": DoctorAvailabilitySlot(
-            doctor=doctors["kim"],
-            starts_at=base_day.replace(hour=9),
-            ends_at=base_day.replace(hour=9, minute=30),
-            is_available=False,
-        ),
-        "kim_1000": DoctorAvailabilitySlot(
-            doctor=doctors["kim"],
-            starts_at=base_day.replace(hour=10),
-            ends_at=base_day.replace(hour=10, minute=30),
-        ),
-        "lee_1100": DoctorAvailabilitySlot(
-            doctor=doctors["lee"],
-            starts_at=base_day.replace(hour=11),
-            ends_at=base_day.replace(hour=11, minute=30),
-            is_available=False,
-        ),
-        "park_1400": DoctorAvailabilitySlot(
-            doctor=doctors["park"],
-            starts_at=base_day.replace(hour=14),
-            ends_at=base_day.replace(hour=14, minute=30),
-        ),
-    }
+    slots = {}
+    if not db.session.scalar(select(func.count()).select_from(DoctorAvailabilitySlot)):
+        slots = {
+            "kim_0900": DoctorAvailabilitySlot(
+                doctor=doctors["kim"],
+                starts_at=base_day.replace(hour=9),
+                ends_at=base_day.replace(hour=9, minute=30),
+                is_available=False,
+            ),
+            "kim_1000": DoctorAvailabilitySlot(
+                doctor=doctors["kim"],
+                starts_at=base_day.replace(hour=10),
+                ends_at=base_day.replace(hour=10, minute=30),
+            ),
+            "lee_1100": DoctorAvailabilitySlot(
+                doctor=doctors["lee"],
+                starts_at=base_day.replace(hour=11),
+                ends_at=base_day.replace(hour=11, minute=30),
+                is_available=False,
+            ),
+            "park_1400": DoctorAvailabilitySlot(
+                doctor=doctors["park"],
+                starts_at=base_day.replace(hour=14),
+                ends_at=base_day.replace(hour=14, minute=30),
+            ),
+        }
+        db.session.add_all(slots.values())
+        db.session.flush()
+        changed = True
+    else:
+        doctor_slots = {
+            doctor_key: db.session.scalars(
+                select(DoctorAvailabilitySlot)
+                .where(DoctorAvailabilitySlot.doctor_id == doctors[doctor_key].id)
+                .order_by(DoctorAvailabilitySlot.starts_at.asc())
+            ).all()
+            for doctor_key in ("kim", "lee", "park")
+        }
+        slots = {
+            "kim_0900": doctor_slots["kim"][0] if doctor_slots["kim"] else None,
+            "lee_1100": doctor_slots["lee"][0] if doctor_slots["lee"] else None,
+        }
 
-    appointments = {
-        "alice_kim": Appointment(
-            user=users["patient_alice"],
-            availability_slot=slots["kim_0900"],
-            reason="복통 및 소화불량 상담",
-            notes="최근 2주간 증상이 반복됨",
-            status=APPOINTMENT_STATUS_SCHEDULED,
-        ),
-        "bob_lee": Appointment(
-            user=users["patient_bob"],
-            availability_slot=slots["lee_1100"],
-            reason="무릎 통증 상담",
-            notes="운동 후 통증 증가",
-            status=APPOINTMENT_STATUS_SCHEDULED,
-        ),
-    }
-
-    status_history = [
-        AppointmentStatusHistory(
-            appointment=appointments["alice_kim"],
-            changed_by_user=users["patient_alice"],
-            from_status=None,
-            to_status=APPOINTMENT_STATUS_SCHEDULED,
-            reason="초기 예약 생성",
-        ),
-        AppointmentStatusHistory(
-            appointment=appointments["bob_lee"],
-            changed_by_user=users["patient_bob"],
-            from_status=None,
-            to_status=APPOINTMENT_STATUS_SCHEDULED,
-            reason="초기 예약 생성",
-        ),
-    ]
+    appointments = {}
+    if not db.session.scalar(select(func.count()).select_from(Appointment)):
+        appointments = {
+            "alice_kim": Appointment(
+                user=users["patient_alice"],
+                availability_slot=slots["kim_0900"],
+                reason="복통 및 소화불량 상담",
+                notes="최근 2주간 증상이 반복됨",
+                status=APPOINTMENT_STATUS_SCHEDULED,
+            ),
+            "bob_lee": Appointment(
+                user=users["patient_bob"],
+                availability_slot=slots["lee_1100"],
+                reason="무릎 통증 상담",
+                notes="운동 후 통증 증가",
+                status=APPOINTMENT_STATUS_SCHEDULED,
+            ),
+        }
+        status_history = [
+            AppointmentStatusHistory(
+                appointment=appointments["alice_kim"],
+                changed_by_user=users["patient_alice"],
+                from_status=None,
+                to_status=APPOINTMENT_STATUS_SCHEDULED,
+                reason="초기 예약 생성",
+            ),
+            AppointmentStatusHistory(
+                appointment=appointments["bob_lee"],
+                changed_by_user=users["patient_bob"],
+                from_status=None,
+                to_status=APPOINTMENT_STATUS_SCHEDULED,
+                reason="초기 예약 생성",
+            ),
+        ]
+        db.session.add_all(appointments.values())
+        db.session.add_all(status_history)
+        changed = True
 
     documents = {
         "alice_referral": MedicalDocument(
@@ -319,31 +374,44 @@ def seed_database():
             file_size=len(ADMIN_ONLY_DOCUMENT_BYTES),
         ),
     }
+    for document in documents.values():
+        with db.session.no_autoflush:
+            exists = db.session.scalar(
+                select(MedicalDocument).where(MedicalDocument.title == document.title)
+            )
+        if not exists:
+            db.session.add(document)
+            changed = True
+    db.session.flush()
 
-    generated_pdfs = [
-        GeneratedPdf(
+    alice_appointment = db.session.scalar(
+        select(Appointment).where(Appointment.patient_user_id == users["patient_alice"].id)
+    )
+    alice_referral = db.session.scalar(
+        select(MedicalDocument).where(MedicalDocument.title == "소화기내과 진료의뢰서")
+    )
+    generated_pdfs = {
+        "alice-appointment-confirmation.pdf": GeneratedPdf(
             generated_by_user=users["patient_alice"],
-            appointment=appointments["alice_kim"],
+            appointment=alice_appointment,
             filename="alice-appointment-confirmation.pdf",
             storage_path="generated_pdfs/alice/appointment-confirmation.pdf",
         ),
-        GeneratedPdf(
+        "alice-referral-copy.pdf": GeneratedPdf(
             generated_by_user=users["staff"],
-            medical_document=documents["alice_referral"],
+            medical_document=alice_referral,
             filename="alice-referral-copy.pdf",
             storage_path="generated_pdfs/staff/alice-referral-copy.pdf",
         ),
-    ]
+    }
+    for filename, generated_pdf in generated_pdfs.items():
+        with db.session.no_autoflush:
+            exists = db.session.scalar(select(GeneratedPdf).where(GeneratedPdf.filename == filename))
+        if not exists:
+            db.session.add(generated_pdf)
+            changed = True
 
-    db.session.add_all(users.values())
-    db.session.add_all(departments.values())
-    db.session.add_all(doctors.values())
-    db.session.add_all(slots.values())
-    db.session.add_all(appointments.values())
-    db.session.add_all(status_history)
-    db.session.add_all(documents.values())
-    db.session.add_all(generated_pdfs)
     db.session.commit()
-    ensure_admin_only_document_file()
+    file_created = ensure_admin_only_document_file()
 
-    return True
+    return changed or file_created

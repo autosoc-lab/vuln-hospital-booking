@@ -7,7 +7,9 @@ from sqlalchemy import select
 
 from app import create_app
 from app.db import db
-from app.models import CLASSIFICATION_ADMIN_ONLY, ROLE_PATIENT, MedicalDocument, User
+from werkzeug.security import check_password_hash
+
+from app.models import CLASSIFICATION_ADMIN_ONLY, ROLE_ADMIN, ROLE_PATIENT, MedicalDocument, User
 from app.seed import ADMIN_ONLY_DOCUMENT_PATH, ADMIN_ONLY_DOCUMENT_TITLE, seed_database
 
 
@@ -61,6 +63,27 @@ class SeedTestCase(unittest.TestCase):
             self.assertEqual(document.classification, CLASSIFICATION_ADMIN_ONLY)
             self.assertEqual(document.file_path, ADMIN_ONLY_DOCUMENT_PATH)
             self.assertTrue(os.path.isfile(os.path.join(self.storage_dir, ADMIN_ONLY_DOCUMENT_PATH)))
+
+    def test_seed_database_backfills_admin_account_when_other_users_exist(self):
+        with self.app.app_context():
+            db.session.add(
+                User(
+                    username="testuser",
+                    password_hash="unused",
+                    role=ROLE_PATIENT,
+                    full_name="테스트 사용자",
+                    email="testuser@example.local",
+                )
+            )
+            db.session.commit()
+
+            created = seed_database()
+
+            admin = db.session.scalar(select(User).where(User.username == "admin"))
+            self.assertTrue(created)
+            self.assertIsNotNone(admin)
+            self.assertEqual(admin.role, ROLE_ADMIN)
+            self.assertTrue(check_password_hash(admin.password_hash, "AdminPass123!"))
 
 
 if __name__ == "__main__":

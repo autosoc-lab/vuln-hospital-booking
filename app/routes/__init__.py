@@ -8,7 +8,7 @@ from werkzeug.utils import safe_join
 from app.db import db
 from app.models import CLASSIFICATION_PUBLIC, MedicalDocument
 from app.request_logging import format_current_request_log_line
-from app.security_events import record_security_event
+from app.security_events import log_security_request
 
 main_bp = Blueprint("main", __name__)
 SEARCH_SQL_ERROR_MESSAGE = "검색어를 처리할 수 없습니다. 검색 조건을 다시 확인해 주세요."
@@ -22,12 +22,7 @@ def index():
 @main_bp.get("/clinic-guides")
 def clinic_guides():
     search_term = request.args.get("q", "").strip()
-    record_security_event(
-        "SQLI_CLINIC_GUIDE_SEARCH_USED",
-        severity="MEDIUM",
-        details={"surface": "page", "query_length": len(search_term)},
-        commit=False,
-    )
+    log_security_request(commit=False)
 
     sql = f"""
         SELECT
@@ -63,11 +58,6 @@ def clinic_guides():
     except SQLAlchemyError:
         db.session.rollback()
         current_app.logger.warning(format_current_request_log_line())
-        record_security_event(
-            "SQLI_QUERY_ERROR",
-            severity="LOW",
-            details={"surface": "clinic_guides_page"},
-        )
         guides = []
         error_message = SEARCH_SQL_ERROR_MESSAGE
 

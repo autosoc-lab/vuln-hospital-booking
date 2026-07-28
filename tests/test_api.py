@@ -16,12 +16,12 @@ from app.models import (
     DoctorAvailabilitySlot,
     GeneratedPdf,
     MedicalDocument,
-    SecurityEvent,
     User,
     UserSession,
 )
 from app.pdf import KOREAN_FONT_NAME
 from app.request_logging import format_access_log_line
+from app.security_events import download_counts
 from app.seed import seed_database
 
 
@@ -43,6 +43,7 @@ class TestConfig:
 
 class ApiTestCase(unittest.TestCase):
     def setUp(self):
+        download_counts.clear()
         self.storage_dir = tempfile.mkdtemp()
         TestConfig.DOCUMENT_STORAGE_ROOT = self.storage_dir
         self.app = create_app(TestConfig)
@@ -502,18 +503,6 @@ class ApiTestCase(unittest.TestCase):
         doctors = response.get_json()["doctors"]
         self.assertEqual(len(doctors), 3)
 
-    def test_vulnerable_doctors_search_records_security_event(self):
-        response = self.client.get("/api/doctors/search?q=정형외과")
-
-        self.assertEqual(response.status_code, 200)
-        with self.app.app_context():
-            event = db.session.scalar(
-                select(SecurityEvent).where(
-                    SecurityEvent.event_type == "SQLI_DOCTOR_SEARCH_USED"
-                )
-            )
-            self.assertIsNotNone(event)
-
     def test_public_clinic_guides_search_lists_only_public_documents(self):
         response = self.client.get("/api/public/clinic-guides/search?q=정형외과")
 
@@ -578,18 +567,6 @@ class ApiTestCase(unittest.TestCase):
         self.assertEqual(response.mimetype, "application/pdf")
         self.assertEqual(response.data, b"%PDF admin only through sqli")
         response.close()
-
-    def test_vulnerable_public_clinic_guides_search_records_security_event(self):
-        response = self.client.get("/api/public/clinic-guides/search?q=정형외과")
-
-        self.assertEqual(response.status_code, 200)
-        with self.app.app_context():
-            event = db.session.scalar(
-                select(SecurityEvent).where(
-                    SecurityEvent.event_type == "SQLI_CLINIC_GUIDE_SEARCH_USED"
-                )
-            )
-            self.assertIsNotNone(event)
 
     def test_public_clinic_guides_search_returns_message_for_sql_errors(self):
         response = self.client.get(
@@ -712,18 +689,12 @@ class ApiTestCase(unittest.TestCase):
         self.assertEqual(response.data, b"%PDF admin only")
         response.close()
 
-    def test_admin_can_view_security_events(self):
+    def test_admin_security_events_route_is_removed(self):
         self.login("admin", "AdminPass123!")
 
         response = self.client.get("/admin/security-events")
 
-        self.assertEqual(response.status_code, 200)
-        events = response.get_json()["security_events"]
-        self.assertEqual(len(events), 1)
-        self.assertEqual(events[0]["event_type"], "SESSION_CREATED")
-        self.assertEqual(events[0]["user"]["username"], "admin")
-        self.assertEqual(events[0]["user"]["role"], "ADMIN")
-        self.assertIsNotNone(events[0]["source_ip"])
+        self.assertEqual(response.status_code, 404)
 
     def test_admin_dashboard_renders_html_for_browser_requests(self):
         self.login("admin", "AdminPass123!")
@@ -733,6 +704,7 @@ class ApiTestCase(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIn("관리자 대시보드".encode(), response.data)
         self.assertIn("전체 예약".encode(), response.data)
+        self.assertNotIn("보안 이벤트".encode(), response.data)
 
     def test_admin_appointments_render_html_for_browser_requests(self):
         self.login("admin", "AdminPass123!")
@@ -751,15 +723,6 @@ class ApiTestCase(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIn("전체 문서".encode(), response.data)
         self.assertIn("소화기내과 진료의뢰서".encode(), response.data)
-
-    def test_admin_security_events_render_html_for_browser_requests(self):
-        self.login("admin", "AdminPass123!")
-
-        response = self.client.get("/admin/security-events", headers={"Accept": "text/html"})
-
-        self.assertEqual(response.status_code, 200)
-        self.assertIn("보안 이벤트".encode(), response.data)
-        self.assertIn("SESSION_CREATED".encode(), response.data)
 
     def test_patient_can_create_appointment(self):
         self.login("alice", "PatientPass123!")
@@ -895,14 +858,6 @@ class ApiTestCase(unittest.TestCase):
             download_response.close()
 
         with self.app.app_context():
-            event_types = {
-                event.event_type
-                for event in db.session.scalars(select(SecurityEvent)).all()
-            }
-            self.assertIn("BULK_DOCUMENT_DOWNLOAD", event_types)
-            self.assertIn("SOAR_IP_BLOCK_SIMULATED", event_types)
-            self.assertIn("SOAR_SESSION_REVOKED", event_types)
-            self.assertIn("SOAR_EVIDENCE_COLLECTED", event_types)
             session_record = db.session.scalar(
                 select(UserSession).order_by(UserSession.created_at.desc())
             )
@@ -1123,11 +1078,6 @@ class ApiTestCase(unittest.TestCase):
             ),
         )
         with self.app.app_context():
-            event = db.session.scalar(
-                select(SecurityEvent).where(SecurityEvent.event_type == "REPORTLAB_MARKUP_PROBE")
-            )
-            self.assertIsNotNone(event)
-            self.assertEqual(json.loads(event.detail_json)["field"], "footer_text")
             session_record = db.session.scalar(
                 select(UserSession).order_by(UserSession.created_at.desc())
             )

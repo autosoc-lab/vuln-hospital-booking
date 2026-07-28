@@ -7,6 +7,7 @@ from sqlalchemy import func, select
 from app.auth import ensure_aware_utc
 from app.db import db
 from app.models import SecurityEvent, utc_now
+from app.request_logging import format_current_request_log_line
 
 
 def source_ip_from_request():
@@ -28,25 +29,7 @@ def record_security_event(event_type, severity="INFO", details=None, commit=True
         detail_json=json.dumps(details, ensure_ascii=False, sort_keys=True),
     )
     db.session.add(event)
-    current_app.logger.info(
-        "security_event %s",
-        json.dumps(
-            {
-                "event": "security_event",
-                "event_type": event_type,
-                "severity": severity,
-                "source_ip": source_ip,
-                "remote_addr": source_ip,
-                "path": request.path,
-                "user_id": current_user.public_id if current_user else None,
-                "user_role": current_user.role if current_user else None,
-                "session_id": current_session.id if current_session else None,
-                "details": details,
-            },
-            ensure_ascii=False,
-            sort_keys=True,
-        ),
-    )
+    current_app.logger.info(format_current_request_log_line())
     if commit:
         db.session.commit()
     return event

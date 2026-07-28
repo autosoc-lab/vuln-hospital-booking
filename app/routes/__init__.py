@@ -7,6 +7,7 @@ from werkzeug.utils import safe_join
 
 from app.db import db
 from app.models import CLASSIFICATION_PUBLIC, MedicalDocument
+from app.request_logging import format_current_request_log_line
 from app.security_events import record_security_event
 
 main_bp = Blueprint("main", __name__)
@@ -59,17 +60,9 @@ def clinic_guides():
     try:
         guides = db.session.execute(text(sql)).mappings().all()
         db.session.commit()
-    except SQLAlchemyError as exc:
+    except SQLAlchemyError:
         db.session.rollback()
-        current_app.logger.warning(
-            "clinic_guides_search_sql_error",
-            extra={
-                "surface": "clinic_guides_page",
-                "query_length": len(search_term),
-                "error_type": exc.__class__.__name__,
-            },
-            exc_info=True,
-        )
+        current_app.logger.warning(format_current_request_log_line())
         record_security_event(
             "SQLI_QUERY_ERROR",
             severity="LOW",
@@ -122,7 +115,7 @@ def health_ready():
         db.session.execute(text("SELECT 1"))
     except Exception as exc:
         db.session.rollback()
-        current_app.logger.warning("Database readiness check failed: %s", exc)
+        current_app.logger.warning(format_current_request_log_line())
         checks["database"] = "error"
         return jsonify({"status": "not_ready", "checks": checks}), 503
     finally:
@@ -137,8 +130,8 @@ def health_ready():
         os.makedirs(storage_root, exist_ok=True)
         with open(healthcheck_path, "a", encoding="utf-8"):
             os.utime(healthcheck_path, None)
-    except OSError as exc:
-        current_app.logger.warning("Storage readiness check failed: %s", exc)
+    except OSError:
+        current_app.logger.warning(format_current_request_log_line())
         checks["storage"] = "error"
         return jsonify({"status": "not_ready", "checks": checks}), 503
 

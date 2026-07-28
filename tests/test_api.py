@@ -221,7 +221,7 @@ class ApiTestCase(unittest.TestCase):
 
         self.assertEqual(response.status_code, 200)
 
-    def test_app_requests_emit_structured_event_log(self):
+    def test_app_requests_emit_apache_combined_log(self):
         self.login("alice", "PatientPass123!")
 
         with self.assertLogs(self.app.logger.name, level="INFO") as captured:
@@ -231,21 +231,17 @@ class ApiTestCase(unittest.TestCase):
             )
 
         self.assertEqual(response.status_code, 200)
-        log_line = next(line for line in captured.output if "app_event " in line)
-        event = json.loads(log_line.split("app_event ", 1)[1])
-        self.assertEqual(event["event"], "app_request")
-        self.assertEqual(event["method"], "GET")
-        self.assertEqual(event["path"], "/api/profile")
-        self.assertEqual(event["endpoint"], "api.profile")
-        self.assertEqual(event["status_code"], 200)
-        self.assertEqual(event["user_role"], "PATIENT")
-        self.assertEqual(event["request_id"], "test-request-1")
-        self.assertIsInstance(event["session_id"], int)
-        self.assertFalse(event["session_ip_mismatch"])
-        self.assertFalse(event["session_user_agent_mismatch"])
-        self.assertIsInstance(event["duration_ms"], float)
+        log_line = captured.records[0].getMessage()
+        self.assertRegex(
+            log_line,
+            (
+                r'^127\.0\.0\.1 - - '
+                r'\[\d{2}/[A-Z][a-z]{2}/\d{4}:\d{2}:\d{2}:\d{2} [+-]\d{4}\] '
+                r'"GET /api/profile HTTP/1\.1" 200 \d+ "-" "Werkzeug/\d+\.\d+\.\d+"$'
+            ),
+        )
 
-    def test_app_request_log_flags_reused_session_from_different_client(self):
+    def test_app_request_log_uses_forwarded_client_ip(self):
         self.client.post(
             "/login",
             data={"username": "dr.kim", "password": "DoctorPass123!"},
@@ -269,28 +265,34 @@ class ApiTestCase(unittest.TestCase):
             )
 
         self.assertEqual(response.status_code, 201)
-        log_line = next(line for line in captured.output if "app_event " in line)
-        event = json.loads(log_line.split("app_event ", 1)[1])
-        self.assertEqual(event["user_role"], "DOCTOR")
-        self.assertEqual(event["session_id"], session_record.id)
-        self.assertTrue(event["session_ip_mismatch"])
-        self.assertTrue(event["session_user_agent_mismatch"])
+        log_line = captured.records[0].getMessage()
+        self.assertRegex(
+            log_line,
+            (
+                r'^203\.0\.113\.10 - - '
+                r'\[\d{2}/[A-Z][a-z]{2}/\d{4}:\d{2}:\d{2}:\d{2} [+-]\d{4}\] '
+                r'"POST /api/pdf/render HTTP/1\.1" 201 \d+ "-" "curl/8\.0"$'
+            ),
+        )
 
-    def test_page_requests_emit_structured_event_log(self):
+    def test_page_requests_emit_apache_combined_log(self):
         self.login("alice", "PatientPass123!")
 
         with self.assertLogs(self.app.logger.name, level="INFO") as captured:
             response = self.client.get("/profile")
 
         self.assertEqual(response.status_code, 200)
-        log_line = next(line for line in captured.output if "app_event " in line)
-        event = json.loads(log_line.split("app_event ", 1)[1])
-        self.assertEqual(event["event"], "app_request")
-        self.assertEqual(event["path"], "/profile")
-        self.assertEqual(event["endpoint"], "user_pages.profile")
-        self.assertEqual(event["user_role"], "PATIENT")
+        log_line = captured.records[0].getMessage()
+        self.assertRegex(
+            log_line,
+            (
+                r'^127\.0\.0\.1 - - '
+                r'\[\d{2}/[A-Z][a-z]{2}/\d{4}:\d{2}:\d{2}:\d{2} [+-]\d{4}\] '
+                r'"GET /profile HTTP/1\.1" 200 \d+ "-" "Werkzeug/\d+\.\d+\.\d+"$'
+            ),
+        )
 
-    def test_static_assets_do_not_emit_app_event_log(self):
+    def test_static_assets_do_not_emit_app_request_log(self):
         with self.assertNoLogs(self.app.logger.name, level="INFO"):
             response = self.client.get("/static/css/app.css")
 
@@ -314,22 +316,19 @@ class ApiTestCase(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         response.close()
         with open(access_log_path, encoding="utf-8") as handle:
-            log_line = handle.read()
-        event = json.loads(log_line)
-        self.assertEqual(event["event"], "access_request")
-        self.assertEqual(event["srcip"], "192.168.1.10")
-        self.assertEqual(event["method"], "GET")
-        self.assertEqual(event["path"], "/static/css/app.css")
-        self.assertEqual(event["url"], "/static/css/app.css?q=%25%27)%20OR%201=1%20--")
-        self.assertEqual(event["query_string"], "q=%25%27)%20OR%201=1%20--")
-        self.assertEqual(event["http_version"], "HTTP/1.1")
-        self.assertEqual(event["status"], 200)
-        self.assertEqual(event["referer"], "-")
-        self.assertEqual(event["user_agent"], "sqlmap/1.6")
-        self.assertIn("size", event)
-        self.assertIn("timestamp", event)
+            log_line = handle.read().strip()
 
-    def test_file_access_log_preserves_quoted_header_values_as_json(self):
+        self.assertRegex(
+            log_line,
+            (
+                r'^192\.168\.1\.10 - - '
+                r'\[\d{2}/[A-Z][a-z]{2}/\d{4}:\d{2}:\d{2}:\d{2} [+-]\d{4}\] '
+                r'"GET /static/css/app\.css\?q=%25%27\)%20OR%201=1%20-- HTTP/1\.1" '
+                r'200 (\d+|-) "-" "sqlmap/1\.6"$'
+            ),
+        )
+
+    def test_file_access_log_escapes_quoted_header_values_for_apache_format(self):
         access_log_path = os.path.join(self.storage_dir, "logs", "access.log")
         access_log_config = type(
             "AccessLogConfig",
@@ -350,20 +349,25 @@ class ApiTestCase(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         response.close()
         with open(access_log_path, encoding="utf-8") as handle:
-            log_line = handle.read()
-        event = json.loads(log_line)
-        self.assertEqual(event["referer"], 'https://example.test/from"quote')
-        self.assertEqual(event["user_agent"], 'scanner "probe" \\ test')
+            log_line = handle.read().strip()
+        self.assertIn('"https://example.test/from\\"quote"', log_line)
+        self.assertIn('"scanner \\"probe\\" \\\\ test"', log_line)
 
-    def test_file_access_log_includes_document_id_for_download_routes(self):
+    def test_file_access_log_includes_download_route_id_in_url(self):
         with self.app.test_request_context("/api/storage/download/doc-123"):
             request.view_args = {"public_id": "doc-123"}
             response = self.app.response_class("ok", status=200)
 
-            event = json.loads(format_access_log_line(response))
+            log_line = format_access_log_line(response)
 
-        self.assertEqual(event["document_id"], "doc-123")
-        self.assertEqual(event["url"], "/api/storage/download/doc-123")
+        self.assertRegex(
+            log_line,
+            (
+                r'^- - - '
+                r'\[\d{2}/[A-Z][a-z]{2}/\d{4}:\d{2}:\d{2}:\d{2} [+-]\d{4}\] '
+                r'"GET /api/storage/download/doc-123 HTTP/1\.1" 200 2 "-" "-"$'
+            ),
+        )
 
     def test_index_page_renders_service_home(self):
         response = self.client.get("/")
@@ -1090,16 +1094,25 @@ class ApiTestCase(unittest.TestCase):
             )
 
         self.assertEqual(create_response.status_code, 302)
-        log_line = next(line for line in captured.output if "security_event " in line)
-        logged_event = json.loads(log_line.split("security_event ", 1)[1])
-        self.assertEqual(logged_event["event"], "security_event")
-        self.assertEqual(logged_event["event_type"], "REPORTLAB_MARKUP_PROBE")
-        self.assertEqual(logged_event["details"]["field"], "footer_text")
+        log_line = next(
+            record.getMessage()
+            for record in captured.records
+            if '"POST /pdfs/new HTTP/1.1" 0 -' in record.getMessage()
+        )
+        self.assertRegex(
+            log_line,
+            (
+                r'^127\.0\.0\.1 - - '
+                r'\[\d{2}/[A-Z][a-z]{2}/\d{4}:\d{2}:\d{2}:\d{2} [+-]\d{4}\] '
+                r'"POST /pdfs/new HTTP/1\.1" 0 - "-" "Werkzeug/\d+\.\d+\.\d+"$'
+            ),
+        )
         with self.app.app_context():
             event = db.session.scalar(
                 select(SecurityEvent).where(SecurityEvent.event_type == "REPORTLAB_MARKUP_PROBE")
             )
             self.assertIsNotNone(event)
+            self.assertEqual(json.loads(event.detail_json)["field"], "footer_text")
             session_record = db.session.scalar(
                 select(UserSession).order_by(UserSession.created_at.desc())
             )

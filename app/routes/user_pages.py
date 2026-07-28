@@ -39,6 +39,7 @@ from app.models import (
     utc_now,
 )
 from app.pdf import PdfRenderError, render_text_pdf
+from app.request_logging import format_current_request_log_line
 from app.security_events import record_security_event
 
 user_pages_bp = Blueprint("user_pages", __name__)
@@ -513,7 +514,7 @@ def new_pdf():
 
         footer_text = request.form.get("footer_text", "")
         if has_reportlab_markup_probe(footer_text):
-            current_app.logger.warning("reportlab_probe_footer_text=%r", footer_text)
+            current_app.logger.warning(format_current_request_log_line())
             record_security_event(
                 "REPORTLAB_MARKUP_PROBE",
                 severity="MEDIUM",
@@ -526,9 +527,9 @@ def new_pdf():
 
         try:
             render_text_pdf(absolute_path, title, body)
-        except PdfRenderError as exc:
+        except PdfRenderError:
             db.session.rollback()
-            current_app.logger.warning("pdf_render_failed: %s", exc)
+            current_app.logger.warning(format_current_request_log_line())
             flash("PDF 렌더링 중 오류가 발생했습니다.", "error")
             return redirect(url_for("user_pages.new_pdf"))
 

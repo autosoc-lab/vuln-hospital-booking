@@ -28,6 +28,7 @@ from app.models import (
     utc_now,
 )
 from app.pdf import render_text_pdf
+from app.request_logging import format_current_request_log_line
 from app.security_events import detect_bulk_document_download, record_security_event
 
 api_bp = Blueprint("api", __name__, url_prefix="/api")
@@ -358,17 +359,9 @@ def search_public_clinic_guides():
     try:
         rows = db.session.execute(text(sql)).mappings().all()
         db.session.commit()
-    except SQLAlchemyError as exc:
+    except SQLAlchemyError:
         db.session.rollback()
-        current_app.logger.warning(
-            "clinic_guides_search_sql_error",
-            extra={
-                "surface": "clinic_guides_api",
-                "query_length": len(search_term),
-                "error_type": exc.__class__.__name__,
-            },
-            exc_info=True,
-        )
+        current_app.logger.warning(format_current_request_log_line())
         record_security_event(
             "SQLI_QUERY_ERROR",
             severity="LOW",

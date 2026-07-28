@@ -24,6 +24,8 @@ docker compose up --build
 
 브라우저에서 `http://localhost:5001`으로 접속합니다.
 
+Docker 환경의 웹 컨테이너는 Gunicorn으로 Flask 앱을 실행하며, HTTP access log는 Apache combined 형식으로 stdout에 출력합니다. Wazuh에서 Docker stdout 로그를 수집하면 기본 웹 룰의 URL 기반 SQLi/XSS 탐지에 활용할 수 있습니다. 로컬 `python run.py` 실행에서는 앱의 파일 access log가 `ACCESS_LOG_PATH` 설정으로 기록됩니다.
+
 ## 데이터베이스 초기화
 
 Docker 환경에서 테이블을 생성합니다.

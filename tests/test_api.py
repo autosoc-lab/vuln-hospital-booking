@@ -35,6 +35,7 @@ class TestConfig:
     STORAGE_HEALTHCHECK_PATH = ".healthcheck"
     BULK_DOWNLOAD_WINDOW_SECONDS = 60
     BULK_DOWNLOAD_THRESHOLD = 3
+    APP_ACCESS_LOG_ENABLED = True
     ACCESS_LOG_PATH = None
     ACCESS_LOG_MAX_BYTES = 10 * 1024 * 1024
     ACCESS_LOG_BACKUP_COUNT = 5
@@ -297,6 +298,20 @@ class ApiTestCase(unittest.TestCase):
             response = self.client.get("/static/css/app.css")
 
         self.assertIn(response.status_code, {200, 304})
+
+    def test_app_request_log_can_be_disabled(self):
+        disabled_log_config = type(
+            "DisabledAppAccessLogConfig",
+            (TestConfig,),
+            {"APP_ACCESS_LOG_ENABLED": False, "ACCESS_LOG_PATH": None},
+        )
+        app = create_app(disabled_log_config)
+        client = app.test_client()
+
+        with self.assertNoLogs(app.logger.name, level="INFO"):
+            response = client.get("/health/live")
+
+        self.assertEqual(response.status_code, 200)
 
     def test_requests_can_emit_file_access_log(self):
         access_log_path = os.path.join(self.storage_dir, "logs", "access.log")

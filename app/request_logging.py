@@ -141,5 +141,6 @@ def configure_app_log_format(app):
 
 def register_request_event_logging(app):
     configure_app_log_format(app)
-    app.after_request(log_app_event)
+    if app.config.get("APP_ACCESS_LOG_ENABLED", True):
+        app.after_request(log_app_event)
     register_file_access_logging(app)

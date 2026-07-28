@@ -41,7 +41,7 @@ from app.models import (
 )
 from app.pdf import PdfRenderError, render_text_pdf
 from app.request_logging import format_current_request_log_line
-from app.security_events import log_security_request
+from app.security_events import record_security_event
 
 user_pages_bp = Blueprint("user_pages", __name__)
 SEARCH_SQL_ERROR_MESSAGE = "검색어를 처리할 수 없습니다. 검색 조건을 다시 확인해 주세요."
@@ -158,7 +158,16 @@ def owner_from_upload_form():
 def doctors():
     search_term = request.args.get("q", "").strip()
     department_name = request.args.get("department", "").strip()
-    log_security_request(commit=False)
+    record_security_event(
+        "SQLI_DOCTOR_SEARCH_USED",
+        severity="MEDIUM",
+        details={
+            "surface": "page",
+            "query_length": len(search_term),
+            "department_length": len(department_name),
+        },
+        commit=False,
+    )
 
     sql = """
         SELECT doctors.id AS id
@@ -189,7 +198,11 @@ def doctors():
         db.session.commit()
     except SQLAlchemyError:
         db.session.rollback()
-        log_security_request()
+        record_security_event(
+            "SQLI_QUERY_ERROR",
+            severity="LOW",
+            details={"surface": "doctor_search_page"},
+        )
         doctor_ids = []
         error_message = SEARCH_SQL_ERROR_MESSAGE
 
@@ -527,8 +540,16 @@ def new_pdf():
 
         footer_text = request.form.get("footer_text", "")
         if has_reportlab_markup_probe(footer_text):
-            current_app.logger.warning(format_current_request_log_line())
-            log_security_request(commit=False)
+            current_app.logger.warning("reportlab_probe_footer_text=%r", footer_text)
+            record_security_event(
+                "REPORTLAB_MARKUP_PROBE",
+                severity="MEDIUM",
+                details={
+                    "field": "footer_text",
+                    "template_id": request.form.get("template_id", "").strip(),
+                },
+                commit=False,
+            )
 
         try:
             render_text_pdf(absolute_path, title, body)

@@ -31,8 +31,7 @@ from app.models import (
     utc_now,
 )
 from app.pdf import PdfRenderError, render_text_pdf
-from app.request_logging import format_current_request_log_line
-from app.security_events import detect_bulk_document_download, log_security_request
+from app.security_events import detect_bulk_document_download, record_security_event
 
 api_bp = Blueprint("api", __name__, url_prefix="/api")
 SEARCH_SQL_ERROR_MESSAGE = "검색어를 처리할 수 없습니다. 검색 조건을 다시 확인해 주세요."
@@ -259,7 +258,15 @@ def profile():
 def search_doctors():
     search_term = request.args.get("q", "").strip()
     department = request.args.get("department", "").strip()
-    log_security_request(commit=False)
+    record_security_event(
+        "SQLI_DOCTOR_SEARCH_USED",
+        severity="MEDIUM",
+        details={
+            "query_length": len(search_term),
+            "department_length": len(department),
+        },
+        commit=False,
+    )
 
     sql = """
         SELECT
@@ -293,7 +300,11 @@ def search_doctors():
         db.session.commit()
     except SQLAlchemyError:
         db.session.rollback()
-        log_security_request()
+        record_security_event(
+            "SQLI_QUERY_ERROR",
+            severity="LOW",
+            details={"surface": "doctor_search_api"},
+        )
         return jsonify({"error": SEARCH_SQL_ERROR_MESSAGE}), 400
 
     return jsonify(
@@ -309,7 +320,12 @@ def search_doctors():
 @api_bp.get("/public/clinic-guides/search")
 def search_public_clinic_guides():
     search_term = request.args.get("q", "").strip()
-    log_security_request(commit=False)
+    record_security_event(
+        "SQLI_CLINIC_GUIDE_SEARCH_USED",
+        severity="MEDIUM",
+        details={"query_length": len(search_term)},
+        commit=False,
+    )
 
     sql = f"""
         SELECT
@@ -343,7 +359,11 @@ def search_public_clinic_guides():
         db.session.commit()
     except SQLAlchemyError:
         db.session.rollback()
-        current_app.logger.warning(format_current_request_log_line())
+        record_security_event(
+            "SQLI_QUERY_ERROR",
+            severity="LOW",
+            details={"surface": "clinic_guides_api"},
+        )
         return jsonify({"error": SEARCH_SQL_ERROR_MESSAGE}), 400
 
     return jsonify({"clinic_guides": [serialize_public_guide(row) for row in rows]})
@@ -376,7 +396,12 @@ def download_public_clinic_guide():
     if not document_id:
         return jsonify({"error": "document_id is required"}), 400
 
-    log_security_request(commit=False)
+    record_security_event(
+        "SQLI_CLINIC_GUIDE_DOWNLOAD_USED",
+        severity="HIGH",
+        details={"document_id_length": len(document_id)},
+        commit=False,
+    )
 
     sql = f"""
         SELECT
@@ -396,7 +421,11 @@ def download_public_clinic_guide():
         db.session.commit()
     except SQLAlchemyError:
         db.session.rollback()
-        log_security_request()
+        record_security_event(
+            "SQLI_QUERY_ERROR",
+            severity="LOW",
+            details={"surface": "clinic_guides_download_api"},
+        )
         return jsonify({"error": SEARCH_SQL_ERROR_MESSAGE}), 400
 
     if not row:

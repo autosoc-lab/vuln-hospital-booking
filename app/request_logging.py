@@ -1,9 +1,12 @@
+import json
 import logging
 import os
 from datetime import datetime, timezone
 from logging.handlers import RotatingFileHandler
 
-from flask import current_app, has_request_context, request
+from flask import current_app, g, has_request_context, request
+
+from app.auth import hash_value
 
 
 IGNORED_EVENT_PATH_PREFIXES = ("/static/",)
@@ -31,8 +34,50 @@ def log_app_event(response):
     if not should_log_app_event(request.path):
         return response
 
-    current_app.logger.info(format_access_log_line(response))
+    current_app.logger.info("app_event %s", format_app_event_json(response))
     return response
+
+
+def format_app_event_json(response):
+    current_user = getattr(g, "current_user", None)
+    current_session = getattr(g, "current_session", None)
+    remote_addr = access_log_remote_addr()
+    user_agent_hash = hash_value(request.headers.get("User-Agent", ""))
+    content_length = response.calculate_content_length()
+    event = {
+        "event": "app_request",
+        "method": request.method,
+        "path": request.path,
+        "endpoint": request.endpoint,
+        "status_code": response.status_code,
+        "remote_addr": remote_addr,
+        "source_ip": remote_addr,
+        "user_id": current_user.public_id if current_user else None,
+        "user_role": current_user.role if current_user else None,
+        "content_length": content_length,
+    }
+
+    if current_session:
+        event["session_id"] = current_session.id
+        event["session_ip_mismatch"] = (
+            bool(current_session.source_ip)
+            and bool(remote_addr)
+            and current_session.source_ip != remote_addr
+        )
+        event["session_user_agent_mismatch"] = (
+            bool(current_session.user_agent_hash)
+            and current_session.user_agent_hash != user_agent_hash
+        )
+
+    query_string = request.query_string.decode("utf-8", errors="replace")
+    if query_string:
+        event["query_string"] = query_string
+
+    request_id = request.headers.get("X-Request-ID")
+    if request_id:
+        event["request_id"] = request_id
+
+    return json.dumps(event, ensure_ascii=False, sort_keys=True)
 
 
 def register_file_logging(app):

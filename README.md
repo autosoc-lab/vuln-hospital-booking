@@ -26,6 +26,32 @@ docker compose up --build
 
 Docker 환경의 웹 컨테이너는 Gunicorn으로 Flask 앱을 실행하며, HTTP access log는 Apache combined 형식으로 stdout에 출력합니다. Wazuh에서 Docker stdout 로그를 수집하면 기본 웹 룰의 URL 기반 SQLi/XSS 탐지에 활용할 수 있습니다. 로컬 `python run.py` 실행에서는 앱의 파일 access log가 `ACCESS_LOG_PATH` 설정으로 기록됩니다.
 
+## WAF 포함 Docker 실행
+
+ModSecurity + OWASP Core Rule Set(CRS)를 애플리케이션 앞단 reverse proxy로 실행할 수 있습니다.
+기본 앱 실행 경로는 그대로 유지하고, WAF 실습이 필요할 때만 compose override를 함께 사용합니다.
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.waf.yml up --build
+```
+
+접속 경로:
+
+| 경로 | 설명 |
+| --- | --- |
+| `http://localhost:5001` | 기존 Flask 앱 직접 접근 |
+| `http://localhost:8080` | WAF를 거친 접근 |
+
+기본 WAF 모드는 차단 모드(`On`)입니다. 이 모드에서는 CRS가 SQLi/XSS 등 의심 요청을 탐지하고 기준 점수를 넘는 요청을 백엔드 Flask 앱에 전달하기 전에 차단합니다.
+
+취약점 재현 실습처럼 공격 요청이 앱까지 도달해야 하는 경우에는 탐지 전용 모드(`DetectionOnly`)로 낮춰 실행합니다.
+
+```bash
+MODSEC_RULE_ENGINE=DetectionOnly docker compose -f docker-compose.yml -f docker-compose.waf.yml up --build
+```
+
+EC2나 발표 환경에서는 사용자가 직접 접근하는 포트를 WAF로 제한하고, Flask `web` 컨테이너 포트는 외부에 직접 노출하지 않는 구성이 권장됩니다.
+
 ## 데이터베이스 초기화
 
 Docker 환경에서 테이블을 생성합니다.

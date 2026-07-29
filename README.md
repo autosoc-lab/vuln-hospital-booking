@@ -53,6 +53,18 @@ MODSEC_RULE_ENGINE=DetectionOnly docker compose -f docker-compose.yml -f docker-
 
 EC2나 발표 환경에서는 사용자가 직접 접근하는 포트를 WAF로 제한하고, Flask `web` 컨테이너 포트는 외부에 직접 노출하지 않는 구성이 권장됩니다.
 
+EC2 운영 환경에서는 운영용 override를 함께 사용합니다. 이 구성은 `web`과 `db`의 직접 노출 포트를 제거하고 WAF만 외부에 노출합니다.
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.waf.yml -f docker-compose.prod.yml up -d --build
+```
+
+운영 기본 포트는 `80`입니다. 다른 포트로 열어야 하면 `WAF_HTTP_PORT`를 지정합니다.
+
+```bash
+WAF_HTTP_PORT=8080 docker compose -f docker-compose.yml -f docker-compose.waf.yml -f docker-compose.prod.yml up -d --build
+```
+
 ## 데이터베이스 초기화
 
 Docker 환경에서 테이블을 생성합니다.

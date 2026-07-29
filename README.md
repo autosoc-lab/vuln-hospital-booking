@@ -43,6 +43,7 @@ docker compose -f docker-compose.yml -f docker-compose.waf.yml up --build
 | `http://localhost:8080` | WAF를 거친 접근 |
 
 기본 WAF 모드는 차단 모드(`On`)입니다. 이 모드에서는 CRS가 SQLi/XSS 등 의심 요청을 탐지하고 기준 점수를 넘는 요청을 백엔드 Flask 앱에 전달하기 전에 차단합니다.
+차단된 요청에는 기본 Nginx 403 화면 대신 프로젝트 커스텀 차단 페이지가 표시됩니다. 페이지에는 로그 추적에 사용할 요청 ID가 함께 표시됩니다.
 
 취약점 재현 실습처럼 공격 요청이 앱까지 도달해야 하는 경우에는 탐지 전용 모드(`DetectionOnly`)로 낮춰 실행합니다.
 

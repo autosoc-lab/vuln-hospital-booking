@@ -369,9 +369,9 @@ def search_public_clinic_guides():
     return jsonify({"clinic_guides": [serialize_public_guide(row) for row in rows]})
 
 
-@api_bp.get("/documents/referral-link-preview")
+@api_bp.get("/documents/referral-attachment-import")
 @login_required
-def preview_referral_link():
+def import_referral_attachment():
     url = request.args.get("url", "").strip()
     if not url:
         return jsonify({"error": "url is required"}), 400
@@ -379,7 +379,7 @@ def preview_referral_link():
     try:
         response = requests.get(url, timeout=5)
     except requests.RequestException:
-        return jsonify({"error": "진료의뢰서 링크를 가져오지 못했습니다."}), 502
+        return jsonify({"error": "의뢰서 원본 문서를 가져오지 못했습니다."}), 502
 
     return jsonify(
         {

@@ -407,9 +407,9 @@ def download_document(public_id):
     )
 
 
-@user_pages_bp.get("/documents/referral-link-preview")
+@user_pages_bp.get("/documents/referral-attachment-import")
 @login_required
-def referral_link_preview():
+def referral_attachment_import():
     url = request.args.get("url", "").strip()
     content = None
     status_code = None
@@ -421,10 +421,10 @@ def referral_link_preview():
             content = response.text[:5000]
             status_code = response.status_code
         except requests.RequestException:
-            error_message = "진료의뢰서 링크를 가져오지 못했습니다."
+            error_message = "의뢰서 원본 문서를 가져오지 못했습니다."
 
     return render_template(
-        "referral_link_preview.html",
+        "referral_attachment_import.html",
         url=url,
         content=content,
         status_code=status_code,

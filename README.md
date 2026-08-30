@@ -2,6 +2,26 @@
 
 자동화 SOC 플랫폼 실습을 위한 취약 병원 예약 웹 애플리케이션입니다.
 
+## 프로젝트 구조
+
+```
+app/
+  routes/                 auth.py · api.py · admin_api.py · user_pages.py (Blueprint)
+  models.py                SQLAlchemy ORM 모델
+  db.py / config.py        DB 연결 및 앱 설정
+  storage.py                로컬/S3 문서 저장소 추상화
+  pdf.py                     PDF 생성 (ReportLab)
+  auth.py                    인증/세션 처리
+  request_logging.py         요청 로그 기록
+  security_events.py         보안 이벤트 기록
+  seed.py / cli.py           초기 데이터 시드, CLI 커맨드
+case-study/                공격 시나리오 문서
+waf/                       ModSecurity/CRS 설정
+tests/                     pytest 테스트
+```
+
+nginx(WAF) → Gunicorn → Flask(`app/`) → PostgreSQL / (로컬 또는 S3) 문서 저장소 순으로 요청이 처리됩니다.
+
 ## 개발 서버 실행
 
 로컬에서 실행하려면 PostgreSQL이 먼저 실행 중이어야 합니다.
@@ -113,51 +133,6 @@ flask --app run seed-db
 | `/admin/appointments` | `GET` | 전체 예약 조회 |
 | `/admin/documents` | `GET` | 전체 문서 조회 |
 
-## SQL Injection 실습 모드
-
-의사 검색 API와 진료 안내문 검색 화면/API는 인증 없이 호출할 수 있는 공개 검색 기능입니다.
-
-| 엔드포인트 | 메서드 | 설명 |
-| --- | --- | --- |
-| `/clinic-guides` | `GET` | 공개 진료 안내문 검색 화면 |
-| `/api/doctors/search` | `GET` | 공개 의사 검색 |
-| `/api/public/clinic-guides/search` | `GET` | 공개 진료 안내문 검색 |
-
-현재 브랜치의 공개 검색 API들은 SQL Injection 공격 시나리오 재현을 위해 의도적으로 취약한 SQL 문자열 조합을 사용합니다. 공개 검색 API 호출 흔적은 Apache combined 형식의 요청 로그로 기록됩니다.
-
-대응 단계에서는 이 취약 SQL 문자열 조합 코드를 제거하고 파라미터 바인딩 쿼리로 교체해 차단 효과를 보여주면 됩니다.
-
-로그인 세션은 실습용으로 DB의 `user_sessions.session_token`에 평문 저장됩니다. 클라이언트는 `hospital_session` 쿠키에 이 토큰만 보관하며, 서버는 매 요청마다 DB에서 토큰을 조회해 계정을 식별합니다. 따라서 SQL Injection으로 관리자 활성 세션 토큰을 탈취하면 해당 토큰만으로 관리자 세션을 재사용할 수 있습니다.
-
-보호된 문서 다운로드가 짧은 시간에 반복되면 현재 세션이 폐기됩니다.
-
-다운로드 상관분석 임계값은 다음 환경 변수로 조정할 수 있습니다.
-
-```bash
-export BULK_DOWNLOAD_WINDOW_SECONDS=60
-export BULK_DOWNLOAD_THRESHOLD=5
-```
-
-이와 별도로, 표준 요청 로그(`app/request_logging.py`)가 CloudWatch 등으로 전달되고 Wazuh가 그 로그를 분석해 SQLi/대량 다운로드 패턴을 판단하는 탐지 경로도 함께 동작합니다(`detection-rules/vuln_hospital_rules.xml`).
-
-## 인증 기능 확인
-
-Docker 환경에서 서버와 DB를 실행한 뒤 DB를 초기화합니다.
-
-```bash
-docker compose up -d --build
-docker compose exec web flask --app run init-db
-docker compose exec web flask --app run seed-db
-```
-
-브라우저에서 로그인 화면을 확인합니다.
-
-```text
-http://localhost:5001/login
-```
-
-로그아웃은 로그인 후 상단의 로그아웃 버튼으로 실행합니다.
-
 ## 상태 확인
 
 ```bash
@@ -190,7 +165,8 @@ Readiness 정상 응답:
 ```json
 {
   "checks": {
-    "database": "ok"
+    "database": "ok",
+    "storage": "ok"
   },
   "status": "ready"
 }
